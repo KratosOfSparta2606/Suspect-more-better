@@ -211,7 +211,7 @@ const TOLD: u64 = 64;
 /// many, of which the start makes three quarters. 361 long frames became 121. This program took about 2 GB more.)
 pub(crate) fn kept_with(memory: u64, free: u64) -> usize {
     match memory >> 30 {
-        14..20 if free >> 30 >= 8 => 2 * KEPT,
+        14..20 if free >> 30 >= 5 => 2 * KEPT,
         0..20 => KEPT,
         20..44 => 2 * KEPT,
         _ => 4 * KEPT,
@@ -2035,8 +2035,8 @@ pub(crate) mod tests {
         // Windows says a little less than there is.
         let kept = |gb: u64, free: u64| kept_with((gb << 30) - (900 << 20), free << 30);
         assert_eq!([8, 16, 32, 64].map(|gb| kept(gb, 4)), [KEPT, KEPT, 2 * KEPT, 4 * KEPT]);
-        // 16 GB with at least 8 GiB free have room for twice as many, 12 GB never.
-        assert_eq!([(16, 7), (16, 8), (12, 11), (32, 24)].map(|(gb, free)| kept(gb, free)), [KEPT, 2 * KEPT, KEPT, 2 * KEPT]);
+        // 16 GB with at least 5 GiB free have room for twice as many, 12 GB never.
+        assert_eq!([(16, 4), (16, 5), (12, 11), (32, 24)].map(|(gb, free)| kept(gb, free)), [KEPT, 2 * KEPT, KEPT, 2 * KEPT]);
         assert!(kept_here().0 >= KEPT && kept_here().1 >= kept_here().0);
         // A thread that sleeps is not at work.
         let at_work = AtWork::now();
