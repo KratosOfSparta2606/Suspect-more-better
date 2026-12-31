@@ -24,16 +24,17 @@ static TRIMMED: AtomicU32 = AtomicU32::new(0);
 
 /// How many pipelines took part, for the log.
 
-/// Opt-in on NVIDIA GPUs under Windows (`SMB_MESH_TRIM=1` enables).
+/// Enabled by default on NVIDIA GPUs under Windows (`SMB_MESH_TRIM=0` disables).
+/// Strips unread mesh-shader outputs only — 100% bit-identical visuals with automatic untrimmed fallback.
 pub(super) fn enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = super::renewed::is_nvidia_windows()
-            && std::env::var("SMB_MESH_TRIM")
-                .ok()
-                .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"));
+        let off = std::env::var("SMB_MESH_TRIM")
+            .ok()
+            .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"));
+        let on = super::renewed::is_nvidia_windows() && !off;
         if on {
-            tracing::info!("SMB: DXIL mesh-shader unread output trimming active on NVIDIA GPU (SMB_MESH_TRIM=1)");
+            tracing::info!("SMB: DXIL mesh-shader unread output trimming active on NVIDIA GPU (SMB_MESH_TRIM=0 to disable)");
         }
         on
     })

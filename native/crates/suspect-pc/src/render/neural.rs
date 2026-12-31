@@ -208,7 +208,9 @@ pub(super) fn ran(list: u64) {
 }
 
 fn written(device: &ID3D12Device, size: [u32; 2], format: DXGI_FORMAT) -> Result<ID3D12Resource, String> {
-    texture(device, &plain(size, format, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS))
+    let made = texture(device, &plain(size, format, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS))?;
+    super::card::stays_as_pictures(device, &[&made]);
+    Ok(made)
 }
 
 // ---- Our passes around the model -------------------------------------------------------------------------------------------------------------

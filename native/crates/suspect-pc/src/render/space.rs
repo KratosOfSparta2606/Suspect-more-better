@@ -75,8 +75,11 @@ const HEAP: u64 = 4 << 20;
 const KEPT: u64 = 300;
 /// With fewer free granules than this, heaps are made ahead of need ...
 const LOW: usize = (32 << 20) / GRANULE as usize;
-/// ... and up to 48 MiB of empty heaps stay for reuse.
+/// ... or 16 MiB on 8 GB GPUs (`card::tight_vram`) to leave VRAM headroom for DLSS 5.
+const LOW_TIGHT: usize = (16 << 20) / GRANULE as usize;
+/// ... and up to 48 MiB of empty heaps stay for reuse (16 MiB on 8 GB GPUs).
 const SPARE: u64 = 48 << 20;
+const SPARE_TIGHT: u64 = 16 << 20;
 /// `SUSPECT_NATIVE_PC_RENDER_SPACE_BEFORE=1`: heaps of 4 MiB, and the frames' data in two heaps, as in 3.1.0's first builds.
 fn before() -> bool {
     static SAID: OnceLock<bool> = OnceLock::new();
@@ -2021,10 +2024,16 @@ impl Space {
     }
 
     /// Free-granule threshold below which the background worker prepares another heap ahead of need.
-    /// When the card is short of memory, keep a single-heap cushion instead of 32 MiB.
+    /// When the card is short of memory, keep a single-heap cushion; on 8 GB GPUs, keep 16 MiB instead of 32 MiB.
     #[inline]
     fn low(&self) -> usize {
-        if card::short() { (self.dealt / GRANULE) as usize } else { LOW }
+        if card::short() {
+            (self.dealt / GRANULE) as usize
+        } else if card::tight_vram() {
+            LOW_TIGHT
+        } else {
+            LOW
+        }
     }
 
     /// Makes heaps ahead of need and gives those nothing leads to any more back to the card, until the process ends: a heap takes a millisecond
@@ -2109,6 +2118,8 @@ impl Space {
             let empty = empty.get_or_insert_with(|| b.heaps.iter().filter(|t| idle(t)).count());
             let excess = if card::short() {
                 empty.saturating_sub(1)
+            } else if card::tight_vram() {
+                empty.saturating_sub((SPARE_TIGHT / self.dealt) as usize)
             } else {
                 excess_heaps(*empty, self.dealt)
             };
