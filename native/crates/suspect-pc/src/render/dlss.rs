@@ -567,6 +567,7 @@ fn feature(ngx: &Ngx, flags: u32, list: *mut c_void, render: [u32; 2], output: [
             map.u32(name, asked(model, quality, arch()));
         }
     }
+    super::ngx_memory::give(map);
     let mut handle = std::ptr::null_mut();
     // SAFETY: an open list of ours, the parameters just filled, a place for the answer.
     let said = unsafe { (ngx.create)(list, if rays { 13 } else { 1 }, params, &mut handle) };

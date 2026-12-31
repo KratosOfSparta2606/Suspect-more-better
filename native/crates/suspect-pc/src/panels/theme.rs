@@ -39,15 +39,15 @@ pub(super) const fn over(top: Rgb, covers: u8, under: Rgb) -> Rgb {
 // Glass: what a panel is filled with.
 
 /// The fill of a panel, and how much of the game it covers where nobody chose (94 %).
-pub(super) const GLASS: Rgb = (0x09, 0x17, 0x27);
+pub(super) const GLASS: Rgb = (0x12, 0x09, 0x20);
 pub(super) const GLASS_COVERS: u8 = 0xF0;
 /// The fill at a panel's top edge where it can run: from this down to [`GLASS`] over the first [`GLASS_RUN`] of the panel's height.
-pub(super) const GLASS_TOP: Rgb = (0x0E, 0x22, 0x3B);
+pub(super) const GLASS_TOP: Rgb = (0x1B, 0x0E, 0x30);
 pub(super) const GLASS_RUN: f32 = 0.4;
 /// Lower glass: a header, a foot, the ground of a graph, of a text box and of what opens over a panel.
-pub(super) const GLASS_LOW: Rgb = (0x05, 0x0C, 0x16);
+pub(super) const GLASS_LOW: Rgb = (0x09, 0x05, 0x10);
 /// The veil over the game under a page that takes the whole screen (55 %).
-pub(super) const VEIL: Rgb = (0x02, 0x03, 0x07);
+pub(super) const VEIL: Rgb = (0x05, 0x02, 0x0A);
 pub(super) const VEIL_COVERS: u8 = 0x8C;
 
 // Lines.
@@ -59,49 +59,48 @@ pub(super) const GLASS_BORDER_COVERS: u8 = 0x99;
 pub(super) const GLASS_BORDER_LIGHT: Rgb = TEXT_MAIN;
 pub(super) const GLASS_BORDER_LIGHT_COVERS: u8 = 0x40;
 /// The thin line between two rows or two parts: one pixel, straight.
-pub(super) const SEPARATOR: Rgb = (0x2A, 0x3C, 0x55);
+pub(super) const SEPARATOR: Rgb = (0x3C, 0x22, 0x52);
 /// The outline of a control, and of a button that is not the first.
-pub(super) const CONTROL_RIM: Rgb = (0x6F, 0x8B, 0xA8);
+pub(super) const CONTROL_RIM: Rgb = (0x9E, 0x6B, 0xB8);
 
 // Text.
 
 /// Titles, names of rows, values, the figures.
-pub(super) const TEXT_MAIN: Rgb = (0xF8, 0xFA, 0xFF);
+pub(super) const TEXT_MAIN: Rgb = (0xF8, 0xF3, 0xFF);
 /// Running text, a tab that is not chosen, a value that only informs, the small capitals over a part.
-pub(super) const TEXT_SECOND: Rgb = (0xC3, 0xD1, 0xE4);
+pub(super) const TEXT_SECOND: Rgb = (0xC4, 0xB5, 0xDC);
 /// Help, the foot, legends: never the name of a row or its value.
-pub(super) const TEXT_THIRD: Rgb = (0x93, 0xA3, 0xBB);
+pub(super) const TEXT_THIRD: Rgb = (0x8E, 0x7E, 0xA8);
 /// Under a text that lies over the game itself.
-pub(super) const TEXT_SHADOW: Rgb = (0x02, 0x03, 0x07);
+pub(super) const TEXT_SHADOW: Rgb = (0x05, 0x02, 0x0A);
 
 // The accent, and what is chosen.
 
-/// Ice blue: a switch that is on, the mark of the chosen row, a value being changed, progress, a graph's line, the focus. Also "ready": there
-/// is no green.
-pub(super) const ACCENT: Rgb = (0x9A, 0xE2, 0xFF);
-/// Its second tone: the far end of a bar, what is pressed.
-pub(super) const ACCENT_DEEP: Rgb = (0x5F, 0xA9, 0xD6);
+/// Vice City hot pink: a switch that is on, the mark of the chosen row, a value being changed, progress, a graph's line, the focus.
+pub(super) const ACCENT: Rgb = (0xFF, 0x4D, 0xA6);
+/// Its second tone: neon purple at the far end of a bar, what is pressed.
+pub(super) const ACCENT_DEEP: Rgb = (0xC8, 0x3B, 0xFF);
 /// The fill of the chosen row and of what the pointer is over.
-pub(super) const SELECTION: Rgb = (0x13, 0x2F, 0x52);
+pub(super) const SELECTION: Rgb = (0x3B, 0x13, 0x4A);
 /// The pill of the chosen tab or category: cold white by 15 %, its rim by 40 %.
 pub(super) const PILL: Rgb = TEXT_MAIN;
 pub(super) const PILL_COVERS: u8 = 0x26;
 pub(super) const PILL_RIM_COVERS: u8 = 0x66;
 
-// The first button: silver, with dark text.
+// The first button: vibrant pink-violet, with dark text.
 
-pub(super) const PRIMARY_TOP: Rgb = (0xFF, 0xFF, 0xFF);
-pub(super) const PRIMARY_BOTTOM: Rgb = (0xCC, 0xDD, 0xF3);
+pub(super) const PRIMARY_TOP: Rgb = (0xFF, 0x85, 0xC8);
+pub(super) const PRIMARY_BOTTOM: Rgb = (0xE0, 0x5C, 0xFF);
 /// Text on the first button and on the accent.
-pub(super) const ON_PRIMARY: Rgb = (0x02, 0x03, 0x07);
+pub(super) const ON_PRIMARY: Rgb = (0x09, 0x05, 0x10);
 
 // Controls.
 
 /// A track that is empty, a switch that is off.
-pub(super) const TRACK: Rgb = (0x3A, 0x4D, 0x68);
+pub(super) const TRACK: Rgb = (0x34, 0x1F, 0x4C);
 /// The knob of a switch or a slider, and the ring of one pixel around it where it lies on the accent (there is no shadow).
 pub(super) const KNOB: Rgb = TEXT_MAIN;
-pub(super) const KNOB_RING: Rgb = (0x13, 0x2F, 0x52);
+pub(super) const KNOB_RING: Rgb = (0x3B, 0x13, 0x4A);
 
 // What is wrong: as light as the accent, so that it weighs no more. Never a fill; always with words or a mark beside it.
 

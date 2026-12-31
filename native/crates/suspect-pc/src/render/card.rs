@@ -307,7 +307,13 @@ static IS_SHORT: AtomicBool = AtomicBool::new(false);
 
 /// A frame ended: whether the card's memory is short is looked at anew.
 pub(super) fn look() {
-    IS_SHORT.store(memory_to_fill().is_some_and(|[used, room]| used + limit::SHORT > room), Relaxed);
+    IS_SHORT.store(memory_to_fill().is_some_and(|[used, room]| used + limit::short_threshold() > room), Relaxed);
+}
+
+/// True on 8 GB class discrete GPUs (6–10 GiB dedicated VRAM) where WDDM's DXGI budget
+/// withholds ~900 MiB and double-taxing with 768–1024 MiB internal reserves causes premature eviction.
+pub(super) fn tight_vram() -> bool {
+    get().is_some_and(|c| c.memory >= (6 << 30) && c.memory < (10 << 30))
 }
 
 /// Whether the card's memory is short: what is only kept for the next one who might want it goes back at once then.
@@ -333,6 +339,18 @@ pub(super) fn stays(device: &ID3D12Device, heap: &ID3D12Heap, above: bool) {
     let _ = unsafe { device.cast::<ID3D12Device1>().and_then(|d| d.SetResidencyPriority(1, &heap.cast().ok(), &how)) };
 }
 
+/// Marks committed resources (such as DLSS/NGX internal allocations) at high VRAM residency
+/// priority so Windows WDDM evicts unused file textures before active upscaler targets.
+pub(super) fn stays_as_pictures(device: &ID3D12Device, resources: &[&ID3D12Resource]) {
+    let Ok(device) = device.cast::<ID3D12Device1>() else { return };
+    let objects: Vec<Option<ID3D12Pageable>> = resources.iter().map(|r| r.cast().ok()).collect();
+    let priorities = vec![D3D12_RESIDENCY_PRIORITY_HIGH; objects.len()];
+    if !objects.is_empty() {
+        // SAFETY: live resources; both slices have equal length and live for the call.
+        let _ = unsafe { device.SetResidencyPriority(objects.len() as u32, objects.as_ptr(), priorities.as_ptr()) };
+    }
+}
+
 /// The bytes in the card's memory, how many there is room for, and how many lie beside it: ordinary memory the card reads, slowly. Some are there on
 /// purpose, and what was put away for want of room comes on top.
 pub(super) fn memory() -> Option<[u64; 3]> {
@@ -350,7 +368,8 @@ pub(super) fn memory_line([used, room, beside]: [u64; 3]) -> String {
 /// What this process has of one kind of memory, and what Windows gives it.
 fn memory_of(kind: DXGI_MEMORY_SEGMENT_GROUP) -> Option<[u64; 2]> {
     static ADAPTER: OnceLock<Option<IDXGIAdapter3>> = OnceLock::new();
-    let device = &get()?.device;
+    let card = get()?;
+    let device = &card.device;
     // SAFETY: plain creations and questions.
     let adapter = ADAPTER.get_or_init(|| unsafe {
         let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).ok()?;
@@ -359,7 +378,16 @@ fn memory_of(kind: DXGI_MEMORY_SEGMENT_GROUP) -> Option<[u64; 2]> {
     let mut said = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
     // SAFETY: as above.
     unsafe { adapter.as_ref()?.QueryVideoMemoryInfo(0, kind, &mut said) }.ok()?;
+    // SMB v1.3.0: Always report true WDDM said.Budget. Overriding above WDDM's budget blinds
+    // stale::full() / card::short() and lets Windows silently demote 1+ GB over PCIe (11 FPS cliff).
     Some([said.CurrentUsage, said.Budget])
+}
+
+/// Vendor ID and dedicated VRAM (in MiB) of the primary hardware adapter before device creation.
+pub(crate) fn first_card() -> Option<(u32, u64)> {
+    let list = cards().ok()?;
+    let &(_, ref said) = list.first()?;
+    Some((said.VendorId, (said.DedicatedVideoMemory as u64) >> 20))
 }
 
 /// The cards of this PC, the one Windows (or the player, in its settings) wants for a game first.

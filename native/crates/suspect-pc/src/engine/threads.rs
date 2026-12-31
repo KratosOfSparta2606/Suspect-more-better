@@ -786,6 +786,7 @@ extern "system" fn async_queue(this: usize, b: usize, c: usize, d: usize) -> usi
         for slot in BUILT + 1..(async_queue_size(live.table) - q.events_at) / 8 {
             ((this + q.events_at + slot * 8) as *mut usize).write(create());
         }
+        super::threads_async::queue_made(this);
         result
     }
 }
@@ -880,16 +881,36 @@ pub fn recording_threads(base: usize) {
         return;
     };
     let highest = *s.added.iter().max().unwrap_or(&0);
+    let mut kept = if super::threads_async::asked() { super::threads_async::checked(base) } else { None };
 
-    // 1. The arrays.
+    // 1. The arrays (and asynchronous compute's, behind them).
     let moved: Vec<suspect_loader::Moved> = s
         .tables
         .iter()
         .map(|t| suspect_loader::Moved { rva: t.rva as u32, len: t.len as u32, room: room(t, highest) as u32, sites: t.sites, extra: t.extra, fields: t.fields })
         .collect();
+    let mut homes = None;
+    if let Some(a) = kept {
+        let with: Vec<_> = moved.iter().copied().chain(super::threads_async::moved(a)).collect();
+        // SAFETY: as below. A refusal changes nothing, so the arrays without asynchronous compute's can be tried then.
+        match unsafe { suspect_loader::move_data(base, &with) } {
+            Ok(mut all) => {
+                super::threads_async::moved_in(a, base, all.split_off(s.tables.len()), threads);
+                homes = Some(all);
+            }
+            Err(e @ suspect_loader::MoveError::Protect(_)) => {
+                tracing::error!("recording threads: the title's arrays half moved: {e}");
+                std::process::abort();
+            }
+            Err(e) => {
+                tracing::warn!("async compute: its arrays not moved: {e}; it stays off");
+                kept = None;
+            }
+        }
+    }
     // SAFETY: the table is for this exact image (its hash), mapped at
     // `base`; no title code has run and no hook is placed.
-    let homes = match unsafe { suspect_loader::move_data(base, &moved) } {
+    let homes = match homes.map_or_else(|| unsafe { suspect_loader::move_data(base, &moved) }, Ok) {
         Ok(homes) => homes,
         Err(e) => {
             tracing::warn!("recording threads: the title's arrays not moved: {e}; the title keeps its {BUILT}");
@@ -906,11 +927,12 @@ pub fn recording_threads(base: usize) {
         }
     }
 
-    match place(s, base, tls, threads) {
+    match place(s, base, tls, threads, kept.is_some()) {
         Ok(replayed) => {
-            ONE_QUEUE.store(true, Ordering::Relaxed);
+            ONE_QUEUE.store(!super::threads_async::kept(), Ordering::Relaxed);
             tracing::info!(
-                "recording threads: {threads} (index bytes {added:?} for the added ones), {replayed} setters reach each; async compute off"
+                "recording threads: {threads} (index bytes {added:?} for the added ones), {replayed} setters reach each; async compute {}",
+                if super::threads_async::kept() { "on" } else { "off" }
             );
         }
         Err(e) => tracing::warn!("recording threads: {e}; the title keeps its {BUILT}"),
@@ -919,7 +941,7 @@ pub fn recording_threads(base: usize) {
 
 /// Steps 3 to 5, the count last: with any of them missing the title keeps
 /// its five threads.
-fn place(s: &'static Subrender, base: usize, tls: u32, threads: usize) -> Result<usize, String> {
+fn place(s: &'static Subrender, base: usize, tls: u32, threads: usize, keep_async: bool) -> Result<usize, String> {
     // SAFETY (every call below): the table is for this exact image (its
     // hash), mapped at `base`; each patch compares the bytes it replaces,
     // each detour decodes the function it is placed in, and no title code
@@ -1021,7 +1043,10 @@ fn place(s: &'static Subrender, base: usize, tls: u32, threads: usize) -> Result
         .map_err(|e| format!("the state record's clearing at title+{:#x} not replaced: {e}", s.track_made.rva))?;
     patch("the contexts' slot mask", s.context_slots.rva, s.context_slots.old, &with_last(&s.context_slots, &[((1u32 << threads) - 1) as u8]))?;
     detour("frame_run_render_phases", s.run_phases, run_phases as *const () as usize, &RUN_PHASES)?;
-    patch("async compute's switch", s.async_compute.rva, s.async_compute.old, &with_last(&s.async_compute, &[0]))?;
+    let on = keep_async && super::threads_async::keep(base).inspect_err(|e| tracing::warn!("async compute: {e}; it stays off")).is_ok();
+    if !on {
+        patch("async compute's switch", s.async_compute.rva, s.async_compute.old, &with_last(&s.async_compute, &[0]))?;
+    }
     patch("the count", s.count.rva, s.count.old, &with_last(&s.count, &(threads as u32).to_le_bytes()))?;
     Ok(s.replay.len())
 }

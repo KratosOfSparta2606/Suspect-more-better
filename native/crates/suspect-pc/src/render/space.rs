@@ -152,13 +152,15 @@ struct Heap {
     cpu: usize,
 }
 
-/// How large the heaps are whose granules are dealt out: [`HEAP`], or 1 MiB with `SUSPECT_NATIVE_PC_RENDER_BUFFER_HEAP=1` or
-/// `SUSPECT_NATIVE_PC_RENDER_SMALL_HEAPS=1`. (Mandy, 27f063eb: on one card under Windows 10.8 fps with 1 MiB and 25 with 4.)
+/// How large the heaps are whose granules are dealt out: [`HEAP`], 2 MiB on 8 GB cards (`card::tight_vram()`), or 1/2/4 MiB with
+/// `SUSPECT_NATIVE_PC_RENDER_BUFFER_HEAP` or `SUSPECT_NATIVE_PC_RENDER_SMALL_HEAPS=1`.
 fn dealt_from(said: Option<&str>, small: Option<&str>) -> u64 {
     match said.map(str::trim) {
         Some("1") => 1 << 20,
+        Some("2") => 2 << 20,
         Some("4") => HEAP,
         _ if small.map(str::trim) == Some("1") => 1 << 20,
+        _ if card::tight_vram() => 2 << 20,
         _ => HEAP,
     }
 }
@@ -2005,7 +2007,7 @@ impl Space {
         self.heaps_go(&mut b, now);
         if self.worker.load(Acquire) {
             let gone = [b.gone.front().map(|g| g.0), b.closed.front().map(|c| c.0)].into_iter().flatten().min();
-            let to_do = b.free.len() < LOW || gone.is_some_and(|sent| sent <= self.mapper.done());
+            let to_do = b.free.len() < self.low() || gone.is_some_and(|sent| sent <= self.mapper.done());
             drop(b);
             if to_do {
                 self.called.notify_one();
@@ -2016,6 +2018,13 @@ impl Space {
             drop(closed);
             self.let_heaps_go(gone);
         }
+    }
+
+    /// Free-granule threshold below which the background worker prepares another heap ahead of need.
+    /// When the card is short of memory, keep a single-heap cushion instead of 32 MiB.
+    #[inline]
+    fn low(&self) -> usize {
+        if card::short() { (self.dealt / GRANULE) as usize } else { LOW }
     }
 
     /// Makes heaps ahead of need and gives those nothing leads to any more back to the card, until the process ends: a heap takes a millisecond
@@ -2036,7 +2045,8 @@ impl Space {
         let (gone, closed, more) = {
             let mut b = self.lock();
             loop {
-                let (gone, closed, more) = (self.past(&mut b), self.closed(&mut b), b.free.len() < LOW);
+                let low = self.low();
+                let (gone, closed, more) = (self.past(&mut b), self.closed(&mut b), b.free.len() < low);
                 if more || !gone.is_empty() || !closed.is_empty() {
                     break (gone, closed, more);
                 }
@@ -2097,7 +2107,12 @@ impl Space {
                 continue;
             }
             let empty = empty.get_or_insert_with(|| b.heaps.iter().filter(|t| idle(t)).count());
-            if excess_heaps(*empty, self.dealt) == 0 {
+            let excess = if card::short() {
+                empty.saturating_sub(1)
+            } else {
+                excess_heaps(*empty, self.dealt)
+            };
+            if excess == 0 {
                 spared.push((now, n, Instant::now()));
                 continue;
             }
@@ -2180,7 +2195,7 @@ impl Space {
             }
         }
         self.map(b, runs.0)?;
-        if b.free.len() < LOW && self.worker.load(Acquire) {
+        if b.free.len() < self.low() && self.worker.load(Acquire) {
             self.called.notify_one();
         }
         self.counts.backed.fetch_add(fresh.len() as u64 * GRANULE, Relaxed);

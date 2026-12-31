@@ -211,7 +211,7 @@ const TOLD: u64 = 64;
 /// many, of which the start makes three quarters. 361 long frames became 121. This program took about 2 GB more.)
 pub(crate) fn kept_with(memory: u64, free: u64) -> usize {
     match memory >> 30 {
-        14..20 if free >> 30 >= 10 => 2 * KEPT,
+        14..20 if free >> 30 >= 8 => 2 * KEPT,
         0..20 => KEPT,
         20..44 => 2 * KEPT,
         _ => 4 * KEPT,
@@ -957,7 +957,7 @@ impl Shared {
         if !lasting && !self.said.swap(true, Ordering::AcqRel) {
             tracing::warn!("PC renderer: {programs}: a sampler that is not in the list; such pipelines are compiled anew in every run");
         }
-        Ok((plan, Recipe { signature, programs, rectangles, graphics: of.graphics.as_ref().map(|g| self.state_of(g, spared.as_ref().unwrap_or(&g.blend), quad)), name, lasting }))
+        Ok((plan, Recipe { signature, programs, rectangles, graphics: of.graphics.as_ref().map(|g| self.state_of(g, spared.as_ref().unwrap_or(&g.blend), quad)), name, lasting, whole: AtomicBool::new(false) }))
     }
 
     fn wrong(&self, programs: &Programs, why: impl std::fmt::Display) -> String {
@@ -1297,6 +1297,8 @@ struct Recipe {
     name: Name,
     /// What is compiled in one run is of use in the next ([`sampler_places`]).
     lasting: bool,
+    /// Stays whole if the driver ever refuses the trimmed mesh+pixel pair ([`super::meshtrim`]).
+    whole: AtomicBool,
 }
 
 impl Recipe {
@@ -1434,9 +1436,17 @@ impl Recipe {
     fn name_with(&self, first: &[u8], pixel: Option<&[u8]>) -> Name {
         let name = compiled::name(self.name, mark(first));
         let name = pixel.map_or(name, |p| compiled::name(name, mark(p)));
+        let name = if self.trims(first, pixel) { compiled::name(name, super::meshtrim::version()) } else { name };
         // (The stage between them is ours, and may change from one version of this program to the next.)
         let between = if self.rectangles == Rectangles::GeometryStage { rectangles::stage(first).ok() } else { None };
         between.map_or(name, |stage| compiled::name(name, mark(stage)))
+    }
+
+    fn trims(&self, first: &[u8], pixel: Option<&[u8]>) -> bool {
+        self.programs.first.stage == Stage::Mesh
+            && super::meshtrim::enabled()
+            && !self.whole.load(Ordering::Relaxed)
+            && pixel.is_some_and(|pixel| super::meshtrim::may(first, pixel))
     }
 
     /// The pipeline state with these two codes for the programs, and what the driver made of it before, if that is known.
@@ -1445,6 +1455,17 @@ impl Recipe {
         super::broken::tests::crash_on_purpose(&self.programs);
         #[cfg(test)]
         super::broken::tests::lose_the_card_on_purpose(device, &self.programs);
+        if let Some([trimmed_first, trimmed_pixel]) = pixel.filter(|_| self.trims(first, pixel)).and_then(|p| super::meshtrim::trim(first, p)) {
+            // SAFETY: a description that is whole while this is asked.
+            match self.described(&trimmed_first, Some(&trimmed_pixel), before, |desc| unsafe { device.CreatePipelineState(desc) }) {
+                Ok(made) => return Ok(made),
+                Err(why) if before.is_none() => {
+                    self.whole.store(true, Ordering::Relaxed);
+                    tracing::warn!("PC renderer: {} stays untrimmed (driver refused trimmed DXIL): {why}", self.programs);
+                }
+                Err(_) => {}
+            }
+        }
         // SAFETY: a description that is whole while this is asked.
         self.described(first, pixel, before, |desc| unsafe { device.CreatePipelineState(desc) })
     }
@@ -2014,8 +2035,8 @@ pub(crate) mod tests {
         // Windows says a little less than there is.
         let kept = |gb: u64, free: u64| kept_with((gb << 30) - (900 << 20), free << 30);
         assert_eq!([8, 16, 32, 64].map(|gb| kept(gb, 4)), [KEPT, KEPT, 2 * KEPT, 4 * KEPT]);
-        // 16 GB with most of it free have room for twice as many, 12 GB never.
-        assert_eq!([(16, 9), (16, 10), (12, 11), (32, 24)].map(|(gb, free)| kept(gb, free)), [KEPT, 2 * KEPT, KEPT, 2 * KEPT]);
+        // 16 GB with at least 8 GiB free have room for twice as many, 12 GB never.
+        assert_eq!([(16, 7), (16, 8), (12, 11), (32, 24)].map(|(gb, free)| kept(gb, free)), [KEPT, 2 * KEPT, KEPT, 2 * KEPT]);
         assert!(kept_here().0 >= KEPT && kept_here().1 >= kept_here().0);
         // A thread that sleeps is not at work.
         let at_work = AtWork::now();

@@ -19,6 +19,10 @@ static IDLE: AtomicU64 = AtomicU64::new(0);
 const FREE: u64 = 512 << 20;
 /// The card's memory is short when less than this is free of what Windows gives us.
 pub(super) const SHORT: u64 = 768 << 20;
+/// Hardware-aware short-memory threshold: 384 MiB on 8 GB class cards to avoid double-taxing WDDM headroom.
+pub(super) fn short_threshold() -> u64 {
+    if super::card::tight_vram() { 384 << 20 } else { SHORT }
+}
 /// The most `SUSPECT_NATIVE_CARD_RESERVE_MB` may ask for in place of it, in MiB.
 const RESERVE_MOST: u64 = 4096;
 /// So much of the PC's memory, and of what Windows can promise of it, is left to others.

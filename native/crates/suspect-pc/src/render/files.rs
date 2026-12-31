@@ -694,9 +694,10 @@ fn kept_asked() -> Option<&'static str> {
 
 /// How many bytes of textures nobody shows are kept at the most where the game has `room` on the card.
 fn kept_at_most(room: u64, asked: Option<&str>) -> u64 {
+    let default_cap = if super::card::tight_vram() { 256 << 20 } else { KEPT[usize::from(room >= LARGE)] };
     match asked {
         Some("all") => u64::MAX,
-        asked => asked.and_then(|mib| mib.parse::<u64>().ok()).map_or(KEPT[usize::from(room >= LARGE)], |mib| mib.saturating_mul(1 << 20)),
+        asked => asked.and_then(|mib| mib.parse::<u64>().ok()).map_or(default_cap, |mib| mib.saturating_mul(1 << 20)),
     }
 }
 
@@ -1795,7 +1796,7 @@ impl Files {
         if let Some((room, _)) = budget {
             static SAID: std::sync::Once = std::sync::Once::new();
             SAID.call_once(|| {
-                let (short, later) = (super::limit::SHORT + super::limit::more(), reserve(room) + super::limit::more());
+                let (short, later) = (super::limit::short_threshold() + super::limit::more(), reserve(room) + super::limit::more());
                 tracing::info!(
                     "PC renderer: the card's memory: it is short with less than {} MiB free of what Windows gives; textures nobody shows leave {} MiB",
                     short >> 20,
@@ -1807,7 +1808,7 @@ impl Files {
         let cap = kept_at_most(budget.map_or(0, |(room, _)| room), kept_asked());
         // (What Windows moved out comes back by itself when there is room: so much less counts as ours.)
         let budget = budget.map(|(room, used)| (room.saturating_sub(super::strayed::room_for_it()), used));
-        let (_, spare) = self.card.memory();
+        let (heaps, spare) = self.card.memory();
         // (While some lie beside the card, those nobody shows go first.)
         let (beside, _) = self.card.memory_beside();
         let pool_used = self.card.snapshot_stats().0;
@@ -1828,7 +1829,13 @@ impl Files {
         });
         // Leave room only for captures that actually still hold VRAM while waiting for their copy to finish.
         let headroom = self.counts.capture_bytes.load(Relaxed).min(CAPTURE_HEADROOM);
-        let most = most.min(promise::may_stay(kept, spare)).saturating_sub(headroom).min(cap);
+        let give_way = budget.map_or(0, |(room, used)| {
+            super::unseen::left_free(
+                super::unseen::Card { room, free: room.saturating_sub(used), usual: reserve(room), kept },
+                heaps,
+            )
+        });
+        let most = most.min(promise::may_stay(kept, spare)).saturating_sub(headroom).saturating_sub(give_way).min(cap);
         let evicted = books.store.trim(most);
         self.counts.trimmed.fetch_add(evicted.len() as u64, Relaxed);
         let asides = self.take_evicted(&mut books, evicted, allowed, pressure, &mut released);
@@ -2167,9 +2174,23 @@ impl Files {
         let key = tiles::key(&range.desc);
         let mut r = Record::new(key, self.layout(&key), range.kind);
         (r.cpu_read, r.shifted, r.content) = (range.cpu_read, range.shifted, range.content);
-        let new = (range.first, r.mips().max(range.first));
+        // When `texture_detail` is "1 level down" or "2 levels down", also skip the finest mip(s) on large
+        // mipmapped `Kind::Whole` GPU textures (>= 1024px) so VRAM drops by ~500-650 MiB instead of only ~59 MiB.
+        let mut first = range.first;
+        if range.kind == Kind::Whole && !range.cpu_read && !range.shifted && first == 0 {
+            let drop = crate::engine::coarser().min(2);
+            if drop > 0
+                && let Some(l) = &r.layout
+                && !tiles::volume(l)
+                && l.desc.mips >= 4
+                && l.desc.width.max(l.desc.height) >= 1024
+            {
+                first = drop.min(l.desc.mips.saturating_sub(2));
+            }
+        }
+        let new = (first, r.mips().max(first));
         let mut books = self.books();
-        self.open(&mut books.store, &mut r, range.first, new);
+        self.open(&mut books.store, &mut r, first, new);
         books.insert(r).unwrap_or(HANDLE)
     }
 

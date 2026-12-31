@@ -149,7 +149,7 @@ impl Page {
         // (22 lines of 1080 high, 20 wide; the capitals 12.)
         const S: [f32; 2] = [1.26, 1.38];
         self.shape(at, S, Shape::Signature);
-        self.words([at[0] + S[0] + 0.7, at[1]], [9.0, S[1]], "SUSPECT NATIVE", How::of(QUIET).em(0.72).bold().apart());
+        self.words([at[0] + S[0] + 0.7, at[1]], [9.0, S[1]], "SMB NATIVE", How::of(QUIET).em(0.72).bold().apart());
         S[0] + 0.7 + 9.0
     }
 

@@ -216,6 +216,8 @@ fn said(mib: Option<&str>) -> u64 {
     match mib.map(str::trim) {
         Some("8") => 8 << 20,
         Some("16") => 16 << 20,
+        Some("32") => HEAP[1],
+        _ if super::card::tight_vram() => 16 << 20,
         _ => HEAP[1],
     }
 }
@@ -743,7 +745,7 @@ pub(super) struct Counts {
 }
 
 /// What a `small` card does ([`super::card::is_small`]) where `SUSPECT_NATIVE_FILES_FIRST_OUT` says nothing: on trial, not measured.
-const FIRST_OUT: bool = false;
+const FIRST_OUT: bool = true;
 
 /// Whether the files' textures are the first that Windows puts away in this run.
 pub(super) fn go_first() -> bool {
@@ -1187,7 +1189,12 @@ impl Card {
         if self.keep_heaps.load(Relaxed) {
             return;
         }
-        if used + ROOM > room {
+        let (outside_min, room_min, steady) = if super::card::tight_vram() {
+            (64 << 20, 256 << 20, Duration::from_secs(3))
+        } else {
+            (OUTSIDE, ROOM, STEADY)
+        };
+        if used + room_min > room {
             self.was_full.store(true, Relaxed);
         }
         if used + limit::SHORT > room {
@@ -1195,20 +1202,20 @@ impl Card {
         }
         let may = self.was_full.load(Relaxed) && lock(&self.moved).is_none_or(|m| m.elapsed() >= APART);
         let mut back = lock(&self.back);
-        let wanted = |stayed: u64| may && outside >= stayed + OUTSIDE && used + ROOM <= room;
+        let wanted = |stayed: u64| may && outside >= stayed + outside_min && used + room_min <= room;
         let (now, stayed) = *back;
         *back = match now {
             Back::No if !self.was_short.load(Relaxed) => (Back::No, outside),
             Back::No if wanted(stayed) => (Back::Wanted(Instant::now()), stayed),
             Back::No => (Back::No, stayed.min(outside)),
             Back::Wanted(_) if !wanted(stayed) => (Back::No, stayed),
-            Back::Wanted(since) if since.elapsed() >= STEADY => {
+            Back::Wanted(since) if since.elapsed() >= steady => {
                 tracing::info!("PC renderer: Windows moved {} MiB of the card's memory out, and there is room again: the files' textures move into new memory", outside >> 20);
                 self.was_full.store(false, Relaxed);
                 *lock(&self.moved) = Some(Instant::now());
                 (Back::Moving(Instant::now(), outside), stayed)
             }
-            Back::Over(at, before) if at.elapsed() >= STEADY => {
+            Back::Over(at, before) if at.elapsed() >= steady => {
                 tracing::info!("PC renderer: of {} MiB outside the card {} are left", before >> 20, outside >> 20);
                 (Back::No, outside)
             }

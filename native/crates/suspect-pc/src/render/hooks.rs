@@ -382,9 +382,8 @@ extern "system" fn before(first: usize, which: u32, second: usize, third: u64) {
         noted(p, first, second, third);
     }
     with(first.wrapping_sub(p.back), p.compute, p.name, |r| {
-        // (2 and 4: the engine's list is closed for another one in the same segment, to sort its work by what it is for, or gets a word written that says
-        // how far the card came. Nobody waits for either, and an end of ours costs a barrier for everything, twice.)
-        if matches!(which, 2 | 4) {
+        let waited_for = if which == 4 { crate::engine::threads_async::kept() } else { which == 2 && parts_for_good(first, second as u32) };
+        if matches!(which, 2 | 4) && !waited_for {
             r.goes_on(which == 2);
         } else {
             r.end();
@@ -415,6 +414,15 @@ extern "system" fn before(first: usize, which: u32, second: usize, third: u64) {
 }
 
 /// For [`labels`]: a wait, or a write behind the work.
+fn parts_for_good(ctx: usize, kind: u32) -> bool {
+    const KIND: usize = 8;
+    // SAFETY: a context of the engine's, which this thread has.
+    crate::engine::threads_async::kept() && {
+        let now: u32 = unsafe { get(ctx + KIND) };
+        now != 0 && now != kind
+    }
+}
+
 fn noted(p: &'static Passed, first: usize, second: usize, third: u64) {
     /// Where the object of such a write has the address.
     const ADDRESS: usize = 0x50;

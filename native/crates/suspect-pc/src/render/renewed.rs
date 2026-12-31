@@ -235,6 +235,10 @@ pub(super) fn drawn_with(vendor: u32, name: &str, driver: u64, wine: bool) {
     }
 }
 
+pub(super) fn is_nvidia_windows() -> bool {
+    HOLDS.load(Relaxed)
+}
+
 fn is_radv(vendor: u32, wine: bool) -> bool {
     vendor == AMD && wine
 }

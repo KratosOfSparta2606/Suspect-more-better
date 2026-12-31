@@ -912,6 +912,22 @@ impl Textures {
             } else {
                 self.counts.stayed[1].fetch_add(1, Relaxed);
             }
+        } else if super::card::tight_vram()
+            && let Some(now) = stale::frame()
+        {
+            // Proactively move demoted idle 4K (3840x2160+) intro/menu render targets beside the card before VRAM ever fills.
+            let dead_4k: Vec<_> = self
+                .all()
+                .into_iter()
+                .filter(|(_, t)| !t.beside && t.used.is_least() && t.in_place.is_none() && t.title.samples == 1 && t.title.width >= 3840 && t.title.height >= 2160)
+                .collect();
+            if !dead_4k.is_empty() {
+                let idle: Vec<_> = dead_4k.iter().map(|(_, t)| stale::Idle { bytes: t.bytes(), last: t.used.last(), back: t.back }).collect();
+                let go = stale::go_beside(&idle, now);
+                if !go.is_empty() && super::limit::ordinary_has_for_idle(go.iter().map(|&i| idle[i].bytes).sum()).is_some() {
+                    these.extend(go.into_iter().map(|i| (dead_4k[i].0, dead_4k[i].1.clone(), true)));
+                }
+            }
         }
         these
     }
@@ -1229,7 +1245,14 @@ impl Textures {
     fn put_behind(&self, now: u32) {
         let all = self.all();
         let over = stale::over_with(&lies(&all), now);
-        let these: Vec<&Arc<Tex>> = all.iter().zip(&over).filter(|((_, t), over)| **over && t.used.goes_first()).map(|((_, t), _)| t).collect();
+        // On 8 GB cards, also demote idle 4K (3840x2160+) intro/menu render targets untouched for >= OLD frames (~166 MiB).
+        let dead_4k = |t: &Tex| {
+            super::card::tight_vram()
+                && t.title.width >= 3840
+                && t.title.height >= 2160
+                && now.saturating_sub(t.used.last()) >= stale::OLD
+        };
+        let these: Vec<&Arc<Tex>> = all.iter().zip(&over).filter(|((_, t), over)| (**over || dead_4k(t)) && t.used.goes_first()).map(|((_, t), _)| t).collect();
         stale::count(&these.iter().flat_map(|t| t.memory()).collect::<Vec<_>>(), true);
         // (Something may have been done with one just now, before it counted least or while it was told to: then it may say already that it does not.)
         these.iter().filter(|t| now.saturating_sub(t.used.last()) < stale::OLD_PICTURE).for_each(|t| {

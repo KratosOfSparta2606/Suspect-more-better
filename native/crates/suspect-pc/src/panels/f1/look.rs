@@ -4029,7 +4029,7 @@ fn view(s: &State) -> View {
         text_box: text_box_view(s),
         hover_tab: s.menu.look.hover_tab,
         top: s.menu.look.top.filter(|&(t, ..)| t == tab).map(|(_, top, free)| (top, free)),
-        title: "SUSPECT NATIVE".to_owned(),
+        title: "SMB NATIVE".to_owned(),
         tabs: tabs.iter().map(|page| {
             let key = match page.name {
                 // (Among the many tabs of the expert view there is no room for more than a word.)

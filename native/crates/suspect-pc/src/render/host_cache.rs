@@ -182,9 +182,12 @@ fn room(avail_phys: u64, avail_page: u64, used: u64) -> u64 {
     avail_phys.saturating_add(used).min(avail_page.saturating_add(used)).saturating_sub(RESERVE)
 }
 
-/// The most that automatic takes of a PC with so much memory: a quarter. (What is free as the world loads is not free for long on a PC
-/// with 16 GiB. Windows says a little less than what is built in.)
+/// The most that automatic takes of a PC with so much memory: a quarter, capped at 1 GiB on <= 18 GiB
+/// systems so 16 GB PCs don't hit 15.2/16 GB RAM and trigger Windows page-fault hitches.
 fn quarter(total_phys: u64) -> u64 {
+    if total_phys <= (18 << 30) {
+        return 1 << 30;
+    }
     total_phys.next_multiple_of(4 << 30) / 4
 }
 

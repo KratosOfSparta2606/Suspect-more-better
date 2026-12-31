@@ -50,8 +50,9 @@ impl Aim {
             let (least, most) = (self.least[i], self.most[i]);
             let step = ((most - least) / STEPS).next_multiple_of(PAGE as u64);
             let near = if i == TEXTURES { TEXTURES_LEFT } else { *now / 8 };
+            let floor = if (1..10u64 << 30).contains(&crate::render::card_memory()) { ROOM / 2 } else { 0 };
             match left {
-                Some(left) if left < 0 => *now = now.saturating_sub(2 * step).max(least),
+                Some(left) if left < floor => *now = now.saturating_sub(2 * step).max(least),
                 Some(left) if left >= ROOM && spare && used[i] + near >= *now => *now = (*now + step).min(most),
                 _ => {}
             }

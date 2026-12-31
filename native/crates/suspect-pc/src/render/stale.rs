@@ -296,13 +296,14 @@ pub(super) struct Idle {
 pub(super) fn go_beside(all: &[Idle], now: u32) -> Vec<usize> {
     let mut old: Vec<usize> = (0..all.len()).filter(|&i| now.saturating_sub(all[i].last) >= OLD << all[i].back.min(8)).collect();
     old.sort_by_key(|&i| std::cmp::Reverse(all[i].bytes));
+    let (at_a_time, few) = if super::card::tight_vram() { (4 * AT_A_TIME, 2 * FEW) } else { (AT_A_TIME, FEW) };
     let mut bytes = 0;
     old.retain(|&i| {
-        let goes = bytes == 0 || bytes + all[i].bytes <= AT_A_TIME;
+        let goes = bytes == 0 || bytes + all[i].bytes <= at_a_time;
         bytes += if goes { all[i].bytes } else { 0 };
         goes
     });
-    old.truncate(FEW);
+    old.truncate(few);
     old
 }
 

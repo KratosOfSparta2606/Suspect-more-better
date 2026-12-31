@@ -12,6 +12,12 @@ pub fn leave_out_levels(levels: u32) {
     COARSER.store(levels.min(3), Relaxed);
 }
 
+/// How many finest mip levels are currently left out (`texture_detail`: 0 = full, 1 = 1 level down, 2 = 2 levels down).
+#[inline]
+pub fn coarser() -> u32 {
+    COARSER.load(Relaxed)
+}
+
 /// In place of the engine's choice of how fine a texture is wanted: 3 (the finest) to 0, one less with every threshold that its distance (squared)
 /// reaches. Each is one level.
 extern "system" fn level(distance: f32, thresholds: *const f32, count: u32, scale: f32) -> u32 {

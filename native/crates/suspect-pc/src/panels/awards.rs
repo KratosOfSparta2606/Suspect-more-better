@@ -438,7 +438,7 @@ pub(super) fn paint(v: &HubView, [w, h]: [u32; 2]) -> Option<super::Pane> {
     let (sx, sy, ..) = p.whole(47.0, 31.0, 0.0, 0.0);
     p.c.signature((sx, sy), f.px(40.0), None);
     p.text(&v.title, 100.0, 25.0, 1000.0, 54.0, 34.0, FG, true, Align::Left);
-    p.text("SUSPECT NATIVE", 1573.0, 38.0, 300.0, 28.0, 13.0, THIRD, true, Align::Right);
+    p.text("SMB NATIVE", 1573.0, 38.0, 300.0, 28.0, 13.0, THIRD, true, Align::Right);
     p.prompt(v.prompts, Button::Prev, 45.0, 116.5, TAB_PAD, 23.0);
     let boxes = tab_boxes(v.tabs.len());
     for (i, (label, &(x, tw))) in v.tabs.iter().zip(&boxes).enumerate() {

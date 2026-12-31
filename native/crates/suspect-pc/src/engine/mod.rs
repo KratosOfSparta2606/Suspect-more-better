@@ -42,6 +42,7 @@ mod rain_range;
 mod ranges;
 pub(crate) mod ray_edge;
 mod ray_trees;
+mod ray_ahead;
 mod record_guard;
 mod record_room;
 mod reflection_tiles;
@@ -53,6 +54,7 @@ mod small;
 mod tables;
 mod textures;
 pub mod threads;
+pub(crate) mod threads_async;
 mod title_code;
 mod uploads;
 mod vehicle_lod_distances;
@@ -64,7 +66,7 @@ mod weathers;
 pub mod wide_interface;
 
 pub(crate) use reflection_tiles::fit as fit_reflections;
-pub use small::leave_out_levels;
+pub use small::{coarser, leave_out_levels};
 
 /// Where the engine has its functions and data.
 pub fn places() -> Result<&'static Hooks, String> {
@@ -191,6 +193,8 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
     // (And these two, until they have been seen: `SUSPECT_NATIVE_RAYS_TREES=2`, `SUSPECT_NATIVE_RAYS_HOLD=1`.)
     ray_trees::install(base);
     ray_edge::install(base);
+    // SAFETY: by contract.
+    unsafe { ray_ahead::install(base) };
     // (These two only if they are asked for: `SUSPECT_NATIVE_WEATHER_FIX=1`, `SUSPECT_NATIVE_RAIN_FIX=1` or the setting.)
     weather::install(base);
     rain::install(base, weather::installed());

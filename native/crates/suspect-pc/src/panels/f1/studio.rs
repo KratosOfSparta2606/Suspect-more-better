@@ -926,7 +926,7 @@ fn entries(s: &State, page: PageId) -> Vec<(String, String)> {
             list
         }
         PageId::About => vec![
-            row("SUSPECT NATIVE", crate::panels::f1::base::gpu::build_name()),
+            row("SMB NATIVE", crate::panels::f1::base::gpu::build_name()),
             row("Back", ""),
         ],
         PageId::Rename => vec![row("Profile name", &format!("{}|", u.typing))],
@@ -1205,7 +1205,7 @@ pub(super) fn decorate(s: &State, v: &mut View) {
     v.expert = false;
     // The tools are a page of their own, not the simple view: its title says so (Expert
     // stays as it was underneath; anth_iv, 12-17).
-    v.title = format!("SUSPECT NATIVE \u{b7} {}", say("Tools").to_uppercase());
+    v.title = format!("SMB NATIVE \u{b7} {}", say("Tools").to_uppercase());
     v.graph.clear();
     let data = entries(s, page);
     let at = u.cursor.min(data.len() - 1);

@@ -338,7 +338,8 @@ impl State {
                 return None;
             }
             let threads = (self.threads as *const u32).read_volatile();
-            let chosen = if self.on && self.ahead.load(Relaxed) < threads / 2 { choice(&waits[..n], threads) } else { 0 };
+            let near = if super::threads_async::kept() { n.min(super::threads_async::NEAR) } else { n };
+            let chosen = if self.on && self.ahead.load(Relaxed) < threads / 2 { choice(&waits[..near], threads) } else { 0 };
             if chosen > 0 {
                 put_first(slots, r.len, read, chosen);
                 self.ahead.fetch_add(1, Relaxed);
