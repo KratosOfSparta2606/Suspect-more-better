@@ -264,6 +264,25 @@ fn another_window_in_front_holds_it_and_two_presents_bring_it_back() {
 }
 
 #[test]
+fn behind_another_window_it_goes_on_only_if_asked_and_in_sight() {
+    let of = |front, asked, measures, seen| may_go_on(|| front, || asked, || measures, || seen);
+    // As it comes only the window in front counts.
+    assert!(of(true, false, false, true) && !of(false, false, false, true) && !of(false, false, true, true));
+    // Asked for: in front, and behind but in sight.
+    assert!(of(true, true, false, true) && of(false, true, false, true));
+    // Covered or put away it rests, but not while something measures.
+    assert!(!of(false, true, false, false) && of(false, true, true, false));
+}
+
+#[test]
+fn the_window_in_front_is_not_why_with_the_games_own_upscaler() {
+    let mut focus = Focus::default();
+    assert!(!focus.is_why(false));
+    focus.holds(false);
+    assert!(focus.is_why(false) && !focus.is_why(true));
+}
+
+#[test]
 fn fewer_than_asked_for_is_named_whoever_holds_it_back() {
     // The card or its driver makes one to a frame, and it is not told to make more.
     assert_eq!(short(2, 1, None), Some([3, 2]));

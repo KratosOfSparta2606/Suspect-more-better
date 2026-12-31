@@ -47,7 +47,7 @@ fn held_behind(most: u32, in_front: impl FnOnce() -> bool, measuring: impl FnOnc
 }
 
 /// VIrage's or PortWatch's run (their module), or F1's benchmark: whoever takes the focus then does not change what is measured.
-fn measuring() -> bool {
+pub(super) fn measuring() -> bool {
     crate::bench_module::asked().is_some() || crate::scene::bench::runs()
 }
 
@@ -126,6 +126,28 @@ pub(crate) fn few_real_now() -> Option<[u32; 3]> {
     few_real(hertz, made).map(|few| [hertz, made + 1, few])
 }
 
+/// The same however many there are: what VSync leaves with the pictures that are generated now.
+pub(crate) fn real_now() -> Option<[u32; 3]> {
+    let (hertz, made) = (SCREEN.load(Relaxed), super::generate::to_a_frame());
+    real_left(super::screen::pictures_wait(), hertz, made)
+}
+
+fn real_left(waits: bool, hertz: u32, made: u32) -> Option<[u32; 3]> {
+    (waits && hertz > 0 && made > 0).then_some([hertz, made + 1, hertz / (made + 1)])
+}
+
+/// That for the menu, where the limit lets more of them through: a higher one changes nothing.
+pub(crate) fn vsync_holds_now() -> Option<[u32; 3]> {
+    let limit = [Some(MOST.load(Relaxed)).filter(|&n| n > 0), for_screen()].into_iter().flatten().min()?;
+    real_now().filter(|&[hertz, times, _]| is_under(limit, hertz, times))
+}
+
+/// Whether a screen of `hertz` holds the real frames under the limit. (Who chose 30 or fewer has what was asked for, and Windows says 119 of a screen
+/// with 119.88.)
+fn is_under(limit: u32, hertz: u32, times: u32) -> bool {
+    limit > ((hertz + 1) / times).max(30)
+}
+
 /// With fewer real frames a second than this, what moves has gone so far from one to the next that the pictures between them show torn faces, arms
 /// and water (seen at 6 to 12 on an RTX 2060 Super, with MVFG at 3x).
 const TOO_FEW: f32 = 20.0;
@@ -178,6 +200,10 @@ pub(super) fn ends(draws: u64) {
         if !IN_THE_WORLD.swap(true, Relaxed) {
             crate::settings::world_came();
             super::crawl::world_came();
+            // (Not before: from here on the player sees that it is slow, and the next start is not.)
+            if super::crash::slows() {
+                crate::panels::slower_after_loss();
+            }
         }
     }
 }
@@ -227,6 +253,12 @@ impl Given {
         self.old(now);
         self.0.iter().any(|&(_, generated)| generated).then_some(self.0.len() as u32)
     }
+
+    fn to_each(&mut self, now: Instant) -> Option<[u32; 2]> {
+        let all = self.rate(now)?;
+        let own = (self.0.iter().filter(|&&(_, generated)| !generated).count() as u32).max(1);
+        Some([all, ((all + own / 2) / own).max(2)])
+    }
 }
 
 /// The window was given a picture: one of the engine's, or a generated one between two of them.
@@ -237,6 +269,11 @@ pub(super) fn given(generated: bool) {
 /// How many pictures it was given in the last second, the generated ones too (none: there were none of those).
 pub fn with_generated() -> Option<u32> {
     GIVEN.lock().unwrap_or_else(PoisonError::into_inner).rate(Instant::now())
+}
+
+/// How many pictures it was given in the last second, and how many of them there were to each of the engine's in that same second.
+pub(crate) fn pictures() -> Option<[u32; 2]> {
+    GIVEN.lock().unwrap_or_else(PoisonError::into_inner).to_each(Instant::now())
 }
 
 /// How long one takes lately (nought: nobody knows yet).
@@ -265,7 +302,7 @@ pub(super) fn shown() {
         let since = rate.meanwhile.frame();
         // (What the engine's thread made is shown one or two frames later.)
         let felt = rate.slow.frame(so_far(), took, usual).filter(|_| world_drawn()).map(|line| {
-            let parts = [super::tick::longest(took + 2 * usual), since.map(|s| s.to_string())];
+            let parts = [super::tick::longest(took + 2 * usual), rate.slow.in_ticks(), since.map(|s| s.to_string())];
             (line, parts.into_iter().flatten().map(|p| format!("; {p}")).collect::<String>())
         });
         let past = rate.one(now, drawn);
@@ -443,6 +480,7 @@ mod tests {
         assert_eq!(given.rate(at(1980)), None, "none of them is generated");
         (0..200).for_each(|i| given.one(at(2000 + i * 10), i % 2 == 0));
         assert_eq!(given.rate(at(3990)), Some(100));
+        assert_eq!(given.to_each(at(3990)), Some([100, 2]));
         assert_eq!(given.rate(at(9000)), None);
     }
 
@@ -528,6 +566,16 @@ mod tests {
         assert_eq!([(75, 2), (60, 2), (60, 3), (144, 5), (165, 5)].map(|(hertz, made)| few_real(hertz, made)), [Some(25), Some(20), Some(15), Some(24), Some(27)]);
         // Thirty are enough, one of 59.94 Hz has them at 2x, and nothing is said without generated ones or of a screen nobody knows.
         assert_eq!([(60, 1), (59, 1), (119, 3), (144, 3), (240, 5), (24, 0), (0, 3)].map(|(hertz, made)| few_real(hertz, made)), [None; 7]);
+    }
+
+    #[test]
+    fn vsync_is_named_only_where_it_holds_the_frames_under_the_limit() {
+        assert_eq!([(60, 1), (60, 2), (144, 1)].map(|(hertz, made)| real_left(true, hertz, made)), [Some([60, 2, 30]), Some([60, 3, 20]), Some([144, 2, 72])]);
+        // Nothing waits, there are no generated ones, or nobody knows the screen.
+        assert_eq!([real_left(false, 60, 1), real_left(true, 60, 0), real_left(true, 0, 1)], [None; 3]);
+        assert_eq!([(60, 60, 2), (60, 60, 3), (1000, 144, 2)].map(|(limit, hertz, times)| is_under(limit, hertz, times)), [true; 3]);
+        // 60 fit into 144 and 119.88 Hz at 2x, and 30 were asked for.
+        assert_eq!([(60, 144, 2), (60, 119, 2), (30, 60, 3), (30, 59, 2)].map(|(limit, hertz, times)| is_under(limit, hertz, times)), [false; 4]);
     }
 
     #[test]

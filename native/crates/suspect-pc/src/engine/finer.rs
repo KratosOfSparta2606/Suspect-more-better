@@ -70,7 +70,7 @@ pub(crate) fn is_in(image: &[u8]) -> bool {
 ///
 /// # Safety
 /// `at` is in the program's code, and nothing of it runs yet.
-unsafe fn read_ours(at: usize, code: &[u8; 8], first: f32) -> Result<usize, suspect_loader::DetourError> {
+pub(super) unsafe fn read_ours(at: usize, code: &[u8; 8], first: f32) -> Result<usize, suspect_loader::DetourError> {
     let number = suspect_loader::near_data(at, 4)?;
     // SAFETY: four bytes of ours, which nobody else has yet.
     unsafe { (number as *mut f32).write(first) };

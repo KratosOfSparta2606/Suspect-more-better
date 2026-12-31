@@ -1,8 +1,9 @@
-//! The title's 16-bit depth textures made in 32 bits, on Intel's cards of the Arc B series (`SUSPECT_NATIVE_DEPTH16_AS_32`: `0` or `1`).
+//! The title's 16-bit depth textures made in 32 bits, on Intel's cards but the first kind (`SUSPECT_NATIVE_DEPTH16_AS_32`: `0` or `1`).
 //!
 //! An Arc B580 stopped on reads of the title's arrays of 16-bit shadow maps, and not on the same maps in 32-bit float. So such a texture is made in the
 //! 32-bit family, and what names its format follows: its views, what shaders write in its place, the pipelines that draw into it. Every 16-bit depth is
-//! a 32-bit float to within a rounding; the memory of these textures doubles.
+//! a 32-bit float to within a rounding; the memory of these textures doubles. What comes after the Arc B series is taken to be as that is: nobody has seen it
+//! here, and shadows that take more memory are better than a card that stops.
 //!
 //! Two things do not follow by a change of name. A pipeline's depth bias counts steps of the depth format ([`bias`]). And no copy goes between such a
 //! texture and 16-bit texels: it is refused as any between texels of different sizes (`transfer.rs`).
@@ -13,7 +14,7 @@ use super::card::{self, Intel};
 /// Whether 16-bit depth is made in 32 bits. (Asked once there is a device.)
 pub(super) fn wide() -> bool {
     static SAID: std::sync::Once = std::sync::Once::new();
-    let on = card::spares_intel("SUSPECT_NATIVE_DEPTH16_AS_32", |kind| kind == Intel::Second);
+    let on = card::spares_intel("SUSPECT_NATIVE_DEPTH16_AS_32", |kind| kind != Intel::First);
     if on {
         SAID.call_once(|| tracing::info!("PC renderer: the title's 16-bit depth textures are 32-bit ones (SUSPECT_NATIVE_DEPTH16_AS_32=0: as they are)"));
     }
@@ -53,15 +54,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_b_series_alone_has_it() {
+    fn the_b_series_and_what_comes_after_it_have_it() {
         let on = |kind| {
             TEST_INTEL.set(kind);
             let all = (wide(), made_in(53), made_in(39), changes(55), changes(40));
             TEST_INTEL.set(None);
             all
         };
-        assert_eq!(on(Some(Intel::Second)), (true, 39, 39, true, false));
-        for kind in [None, Some(Intel::First), Some(Intel::Other)] {
+        for kind in [Some(Intel::Second), Some(Intel::Other)] {
+            assert_eq!(on(kind), (true, 39, 39, true, false), "{kind:?}");
+        }
+        for kind in [None, Some(Intel::First)] {
             assert_eq!(on(kind), (false, 53, 39, false, false), "{kind:?}");
         }
         assert_eq!([53, 54, 55, 56, 57, 41, 0].map(viewed_as), [39, 41, 40, 41, 42, 41, 0]);

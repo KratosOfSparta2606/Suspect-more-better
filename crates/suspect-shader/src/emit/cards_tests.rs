@@ -4,7 +4,7 @@
 //! The pixel program here kills one pixel of each quad in whole-quad mode, as the title's see-through surfaces do, and adds a number up over the quad.
 
 use super::container::SigElement;
-use super::{Kills, LEAVE_AT_THE_KILL, Radeon, TEST_INTEL, TEST_RADEON, kills, lower, shader, validator};
+use super::{Kills, LEAVE_AT_THE_KILL, Radeon, TEST_CLEAN, TEST_INTEL, TEST_RADEON, cleans, kills, lean, lower, shader, validator, without_lean};
 use crate::native::{NativeProgram, StageIo};
 use crate::{HwStage, io, ir, resource, structure};
 
@@ -155,6 +155,23 @@ fn killed_lanes_do_not_ask_their_quad_on_an_intel_card() {
     }
 }
 
+/// A Radeon's programs get the clean-up stage where it is asked for, and nothing else of what NVIDIA's have; no other maker's get it by that. As if
+/// nobody had asked, they are those without it.
+#[test]
+fn a_radeon_has_the_clean_up_alone_where_it_is_asked_for() {
+    let native = killing(&quad_sum(), &quad_sum());
+    for (radeon, asked) in [None, Some(Radeon::Rdna2), Some(Radeon::Rdna2GoingOn), Some(Radeon::Later)].into_iter().flat_map(|r| [(r, false), (r, true)]) {
+        let usual = on(false, radeon, || made(&native, ANY).0);
+        TEST_CLEAN.set(asked);
+        let is = on(false, radeon, || (cleans(), lean(), without_lean(cleans)));
+        // (Microsoft's validator looks at the one and the other.)
+        let [code, without] = on(false, radeon, || [made(&native, ANY).0, without_lean(|| made(&native, ANY).0)]);
+        TEST_CLEAN.set(false);
+        assert_eq!(is, (asked && radeon.is_some(), false, false), "{radeon:?}, asked: {asked}");
+        assert!(without == usual && (is.0 || code == usual), "{radeon:?}, asked: {asked}");
+    }
+}
+
 /// Bytes from several distances are taken one by one on an Intel card, and give the console's word; what moves by one distance, or repeats a sign,
 /// is made as for every other card.
 #[cfg(windows)]
@@ -247,5 +264,25 @@ fn the_buffers_declared_with_a_format_are_those_of_psv0() {
     assert_eq!(super::typed_buffers(&part(32, &resources)), Some(found), "a later version's");
     for nothing in [&[][..], &part(20, &[]), &part(24, &resources)[..100]] {
         assert_eq!(super::typed_buffers(nothing), None);
+    }
+}
+
+/// Three of our own programs (`shaders/replace`) count in a buffer of the title's through a raw view, whatever the card. That is right on Intel's if
+/// the title declares it without a format: then the translation counts the same way there as elsewhere. As `<hash>.bin` in the folder
+/// `SUSPECT_NATIVE_TEST_STRANDS` names. One that fails has to count by `heap_counts.hlsli`.
+#[test]
+#[ignore = "wants the title's programs"]
+fn what_ours_count_raw_has_no_format() {
+    let folder = std::path::PathBuf::from(std::env::var_os("SUSPECT_NATIVE_TEST_STRANDS").unwrap());
+    for hash in [0x1aa2_47ed_3653_b616u64, 0xd3c3_3084_7c59_7f3c, 0xecbd_c68c_0c21_db6f] {
+        let bytes = std::fs::read(folder.join(format!("{hash:016x}.bin"))).unwrap();
+        let [there, elsewhere] = [true, false].map(|intel| {
+            let (made, ops) = on(intel, None, || shader::recording(|| super::translate(&bytes)));
+            made.unwrap();
+            assert!(count(&ops, "atomicBinOp.i32") > 0, "{hash:016x} counts nothing");
+            ["handle 0x100a 0x105", "handle 0x100a 0x104"].map(|typed| count(&ops, typed))
+        });
+        println!("{hash:016x}: typed views {there:?} on Intel's, {elsewhere:?} elsewhere");
+        assert_eq!(there, elsewhere, "{hash:016x}");
     }
 }

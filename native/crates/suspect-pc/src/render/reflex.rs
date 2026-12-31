@@ -3,7 +3,8 @@
 //! The driver holds the engine's thread at the start of a tick of the game until the card can take the frame that tick makes, so what the player
 //! does is read as late as it can be. For that it is called there, and it is told where a frame's simulation, its lists and its present begin and end,
 //! each time with the frame's number. While we make pictures between the engine's, the driver takes each present for a frame and never holds a tick: how long
-//! one waits is our own reckoning then ([`lead`]). The number is given at the tick and goes along with the frame:
+//! one waits is our own reckoning then ([`lead`]), and without such pictures too where that is asked for ([`own`]). The number is given at the tick and
+//! goes along with the frame:
 //!
 //! * the tick's thread turns the frame heaps once the frame is built ([`frame_built`]);
 //! * the engine's thread that draws takes it from there as it begins ([`posting`]), and puts it into a queue;
@@ -24,6 +25,7 @@ use windows::core::Interface;
 use super::antilag;
 use super::driver_profile::{Driver, NVIDIA};
 use super::lead;
+use super::refresh;
 use super::streamline;
 use super::xess::Latency;
 
@@ -167,8 +169,33 @@ pub(super) fn generates(ours: bool) {
 }
 
 /// Whether ticks wait by our own reckoning.
-pub(super) fn ours() -> bool {
+fn ours() -> bool {
     ACTIVE.load(Relaxed) && !BY_STREAMLINE.load(Relaxed) && GIVEN.load(Relaxed) & OURS != 0
+}
+
+/// Who sees to the wait, for the log; none: no tick is held.
+pub(super) fn whose() -> Option<&'static str> {
+    ACTIVE.load(Relaxed).then(|| match (BY_STREAMLINE.load(Relaxed), ours()) {
+        (true, _) => "Streamline's",
+        (_, true) => "ours",
+        _ => "the driver's",
+    })
+}
+
+/// A trial, `SUSPECT_NATIVE_REFLEX_OWN_WAIT=1`: ticks wait by our own reckoning while no pictures are generated too, and it knows limits of frames a second.
+/// The driver's sleep leaves the card without lists for a part of each frame; ours lets a tick begin sooner, so what the player does is seen 3 to 4 ms
+/// later where nothing but the card holds the frames back. Others measured more frames with a wait of that kind on one PC with an RTX 4070. An RTX 3070 has
+/// hardly anything to win: the driver sleeps for 0 to 1.6 ms there.
+pub(super) fn own() -> bool {
+    static ASKED: OnceLock<bool> = OnceLock::new();
+    *ASKED.get_or_init(|| suspect_core::switch::on("SUSPECT_NATIVE_REFLEX_OWN_WAIT"))
+}
+
+/// Whether it can be ours without pictures of ours ([`own`]): only for the plain mode, for boost would rest beside it. `nvidias`: NVIDIA's driver has taken
+/// our calls (Anti-Lag 2 goes off with a wait of ours); `through`: Streamline sees to it; `screen`: presents wait for the screen, where no frame is to be won,
+/// and the driver knows what waits to be shown.
+fn stands_in(mode: u8, nvidias: bool, through: bool, screen: bool) -> bool {
+    mode == ON && nvidias && !through && !screen
 }
 
 fn mode(value: Option<f64>) -> u8 {
@@ -191,8 +218,8 @@ fn meant(wanted: u8, needed: bool) -> u8 {
 }
 
 /// A mode that is on, and who sees to the wait.
-fn waited(mode: u8, generates: bool) -> u8 {
-    if mode != OFF && generates { mode | OURS } else { mode }
+fn waited(mode: u8, ours: bool) -> u8 {
+    if mode != OFF && ours { mode | OURS } else { mode }
 }
 
 /// Whether the driver is asked for the card's highest clock. Not beside our own wait: asked for it with the low latency mode off, it held pictures back
@@ -202,7 +229,14 @@ fn boosted(mode: u8, ours: bool) -> bool {
 }
 
 fn api() -> Option<Way> {
-    let wanted = if RESTS.load(Relaxed) { OFF } else { waited(meant(WANTED.load(Relaxed), streamline::needs_reflex()), GENERATES.load(Relaxed)) };
+    let wanted = if RESTS.load(Relaxed) {
+        OFF
+    } else {
+        let mode = meant(WANTED.load(Relaxed), streamline::needs_reflex());
+        // (The driver's calls are there from the first time the mode is on.)
+        let own = own() && stands_in(mode, API.get().is_some_and(Result::is_ok), streamline::has_reflex(), refresh::holds());
+        waited(mode, GENERATES.load(Relaxed) || own)
+    };
     if GIVEN.load(Acquire) != wanted {
         give(wanted);
     }
@@ -278,6 +312,8 @@ fn give(wanted: u8) {
                 tracing::info!("Reflex: low latency mode {}{}", if boost { "on, with boost" } else if on { "on" } else { "off" }, match (ours, wanted == BOOST) {
                     (true, true) => ", and the wait is ours; boost rests as long",
                     (true, false) => ", and the wait is ours",
+                    (false, true) if own() => ", and the wait is the driver's: beside ours boost would rest",
+                    _ if on && own() && refresh::holds() => ", and the wait is the driver's: presents wait for the screen",
                     _ => "",
                 });
             }
@@ -334,8 +370,7 @@ static FRAME: AtomicU64 = AtomicU64::new(0);
 
 /// The number of the frame the card is being fed with now, which is the one in the markers of its present; it stays until the next frame begins.
 /// 0: the mode is off, or not there.
-#[allow(dead_code)]
-pub(crate) fn frame() -> u64 {
+pub(super) fn frame() -> u64 {
     if counts() { FRAME.load(Relaxed) } else { 0 }
 }
 
@@ -443,7 +478,7 @@ fn tick_begins() {
     LATELY.store(lately(LATELY.load(Relaxed), slept), Relaxed);
     COUNTS[5].fetch_add((answer != 0).into(), Relaxed);
     TICK.store(frame, Relaxed);
-    lead::begins(frame);
+    lead::begins(frame, slept);
     mark(&way, frame, Kind::SimulationStart);
 }
 
@@ -626,6 +661,16 @@ mod tests {
         assert_eq!([OFF, ON, BOOST].map(|m| waited(m, true)), [OFF, ON | OURS, BOOST | OURS]);
         assert_eq!([OFF, ON, BOOST].map(|m| boosted(m, false)), [false, false, true]);
         assert_eq!([OFF, ON, BOOST].map(|m| boosted(m, true)), [false; 3]);
+    }
+
+    #[test]
+    fn without_pictures_the_wait_is_ours_only_where_it_is_asked_for_and_the_driver_holds_ticks() {
+        // (NVIDIA's driver has our calls; Streamline has the mode; presents wait for the screen.)
+        let modes = |nvidias, through, screen| [OFF, ON, BOOST].map(|mode| stands_in(mode, nvidias, through, screen));
+        assert_eq!(modes(true, false, false), [false, true, false]);
+        for (nvidias, through, screen) in [(false, false, false), (true, true, false), (true, false, true)] {
+            assert_eq!(modes(nvidias, through, screen), [false; 3]);
+        }
     }
 
     #[test]

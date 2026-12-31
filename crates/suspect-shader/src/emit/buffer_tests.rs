@@ -1913,6 +1913,25 @@ pub(super) mod gpu {
         });
     }
 
+    /// At the place that is named an id goes through where its ray was not left out of this frame, and without the rule where it is not -1. No other
+    /// instruction takes the rule.
+    #[test]
+    fn a_ray_of_an_earlier_frame_is_none_where_named() {
+        // v0 = 7; v_cmpx_ne_u32 -1, v1; v0 = 1; all lanes again
+        let body = [vop1(0x001, 0, 128 + 7), 0x7DAA_02C1, vop1(0x001, 0, 128 + 1), s_mov_b32(126, 193)];
+        let build = |place| lower::with_fresh_rays(place, || build_valu_cs(&body));
+        let out = 1 << 29;
+        let cases = [0, 1, 0x8000_0000, out - 1, !out, out, out | 1, 0xA000_0000, u32::MAX].map(|n| [n, 0, 0, 0]);
+        let usual = build(None).dxil;
+        let named: Vec<usize> = (0..64).step_by(4).filter(|&at| build(Some(at)).dxil != usual).collect();
+        assert_eq!(named.len(), 1, "one place of the program alone: {named:x?}");
+        for (place, bits) in [(None, u32::MAX), (Some(named[0]), out)] {
+            run_cases(&build(place), &cases, |backend, [n, ..], got| {
+                assert_eq!(got, if n & bits != bits { 1 } else { 7 }, "{backend}: {n:#x}, the rule at {place:x?}");
+            });
+        }
+    }
+
     /// A strand of hair's width and how much of it is there, and the spread of the blur over it (`strands.rs`), as the card reckons them. Asked for
     /// the whole part all is as the title has it.
     #[test]
@@ -3270,8 +3289,12 @@ pub(super) mod gpu {
         let [without, with] = [0, super::super::TRY_EXITS].map(|tries| build_for_radeon(&body, tries));
         assert_ne!(without.dxil, with.dxil);
         assert_eq!(without.dxil, build_for_radeon(&body, 0x80).dxil);
+        // (And as the clean-up leaves it on such a card.)
+        super::super::TEST_CLEAN.set(true);
+        let clean = build_for_radeon(&body, 0);
+        super::super::TEST_CLEAN.set(false);
         let cases = [0, 1, 2, 100, 4095].map(|rounds| [rounds, 7, 0, 0]);
-        for shader in [without, with] {
+        for shader in [without, with, clean] {
             run_cases(&shader, &cases, |label, case, got| assert_eq!(got, case[0] * 7, "{label} {case:?}"));
         }
     }

@@ -35,6 +35,10 @@ const LEFT: u64 = 256 << 20;
 /// So many bytes go beside the card at a time, and so many textures.
 const AT_A_TIME: u64 = 32 << 20;
 const FEW: usize = 16;
+/// Whether what is over with goes there sooner ([`soon`]) on cards of less than 12 GB where the variable says nothing: on trial, not measured.
+const SOON: bool = false;
+/// Whether it goes there on what the page files may grow by ([`by_growth`]) where that variable says nothing: on trial, not measured.
+const BY_GROWTH: bool = false;
 
 /// Frames since the start.
 static NOW: AtomicU32 = AtomicU32::new(0);
@@ -48,7 +52,53 @@ pub(super) fn frame() -> Option<u32> {
 /// The frame's number, when it is time to look whether the card is full, and it is.
 pub(super) fn full() -> Option<u32> {
     let now = NOW.load(Relaxed);
-    (now.is_multiple_of(LOOK) && super::card::memory_to_fill().is_some_and(|[used, room]| used + LEFT > room)).then_some(now)
+    let later = || soon().then(|| super::handles::files().map_or(0, |files| files.kept_for_later()));
+    (now.is_multiple_of(LOOK) && is_full(super::card::memory_to_fill(), super::card::is_inside(), later())).then_some(now)
+}
+
+/// (Never so `inside` a processor: beside the card is the same memory there, so going there frees nothing.) With [`soon`] it is so as well from where the
+/// budget for the engine's textures gives way ([`super::card_memory_left`]), so that there is room before Windows has to choose what goes. `later`: what
+/// textures have then that only stay for later; they make room by themselves.
+fn is_full(memory: Option<[u64; 2]>, inside: bool, later: Option<u64>) -> bool {
+    let near = |used: u64, room: u64| later.is_some_and(|later| super::limit::left([used.saturating_sub(later), room]) < 0);
+    !inside && memory.is_some_and(|[used, room]| used + LEFT > room || near(used, room))
+}
+
+/// Whether what is over with goes beside the card before that is full ([`full`]): with `SUSPECT_NATIVE_OLD_PICTURES_SOON=1`, or as [`SOON`] has it.
+pub(super) fn soon() -> bool {
+    static ASKED: OnceLock<bool> = OnceLock::new();
+    *ASKED.get_or_init(|| goes(std::env::var("SUSPECT_NATIVE_OLD_PICTURES_SOON").ok().as_deref(), SOON && super::card::is_small()))
+}
+
+/// Whether what Windows can promise them may be what its page files may grow by, too ([`super::limit::ordinary_has_for_idle`]): with
+/// `SUSPECT_NATIVE_OLD_PICTURES_GROWTH=1`, or as [`BY_GROWTH`] has it.
+pub(super) fn by_growth() -> bool {
+    static ASKED: OnceLock<bool> = OnceLock::new();
+    *ASKED.get_or_init(|| goes(std::env::var("SUSPECT_NATIVE_OLD_PICTURES_GROWTH").ok().as_deref(), BY_GROWTH))
+}
+
+/// As a variable has it (`0` or `1`), else as is `usual`.
+fn goes(said: Option<&str>, usual: bool) -> bool {
+    match said.map(str::trim) {
+        Some("0") => false,
+        Some("1") => true,
+        _ => usual,
+    }
+}
+
+/// Whether the card has room for so many bytes more and is not full with them.
+pub(super) fn has_room(bytes: u64) -> bool {
+    #[cfg(test)]
+    if let Some(said) = TEST_ROOM.get() {
+        return said;
+    }
+    super::card::memory_to_fill().is_some_and(|[used, room]| used + LEFT + bytes <= room)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whether the card has room, for a test.
+    pub(super) static TEST_ROOM: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// A size as the one it is counted with: the second set of pictures is rounded up to 32, 3840x2176 beside a frame of 3840x2160.
@@ -158,17 +208,54 @@ enum Keeps {
     More,
 }
 
-fn keeps(said: Option<&str>) -> Keeps {
+/// What a `small` card does ([`super::card::is_small`]) where the variable says nothing: on trial, not measured.
+const USUAL: Keeps = Keeps::Nothing;
+
+/// As the variable has it (`0`, `1` or `2`), on any card, else as [`USUAL`] on small ones.
+fn keeps(said: Option<&str>, small: bool) -> Keeps {
     match said.map(str::trim) {
+        Some("0") => Keeps::Nothing,
         Some("1") => Keeps::Small,
         Some("2") => Keeps::More,
+        _ if small => USUAL,
         _ => Keeps::Nothing,
     }
 }
 
 fn asked() -> Keeps {
     static ASKED: OnceLock<Keeps> = OnceLock::new();
-    *ASKED.get_or_init(|| keeps(std::env::var("SUSPECT_NATIVE_KEEP_ON_CARD").ok().as_deref()))
+    *ASKED.get_or_init(|| keeps(std::env::var("SUSPECT_NATIVE_KEEP_ON_CARD").ok().as_deref(), super::card::is_small()))
+}
+
+/// Whether the twins of depth that shaders never wrote ([`super::textures`]) are among the first to go: on small cards, which have no room for what nobody
+/// uses, with `SUSPECT_NATIVE_TWINS_FIRST_OUT=1`. On trial, not measured: one that Windows put away before its first write stays away after it.
+pub(super) fn unwritten_go_first() -> bool {
+    static ASKED: OnceLock<bool> = OnceLock::new();
+    #[cfg(test)]
+    if TEST_UNWRITTEN.get() {
+        return true;
+    }
+    *ASKED.get_or_init(|| twins_first(std::env::var("SUSPECT_NATIVE_TWINS_FIRST_OUT").ok().as_deref(), super::card::is_small()))
+}
+
+fn twins_first(said: Option<&str>, small: bool) -> bool {
+    small && said.is_some_and(|said| said.trim() == "1")
+}
+
+/// The log hears once, when the renderer starts, what goes first and last on a full card in this run.
+pub(super) fn tell() {
+    tracing::info!(
+        "PC renderer: when the card is full ({}): kept before all the rest: {:?} (SUSPECT_NATIVE_KEEP_ON_CARD); put away before the rest: the files' textures: \
+         {} (SUSPECT_NATIVE_FILES_FIRST_OUT), the depth ones for shaders to write that none wrote: {} (SUSPECT_NATIVE_TWINS_FIRST_OUT); pictures that are over \
+         with go to the PC's memory before the card is full: {} (SUSPECT_NATIVE_OLD_PICTURES_SOON), and on what the page files may grow by: {} \
+         (SUSPECT_NATIVE_OLD_PICTURES_GROWTH)",
+        if super::card::is_small() { "it has less than 12 GB" } else { "it has 12 GB or more, or the PC's memory" },
+        asked(),
+        super::files_card::go_first(),
+        unwritten_go_first(),
+        soon(),
+        by_growth()
+    );
 }
 
 /// Whether a texture of so many bytes with these flags comes before all the rest: the card writes it, and it is not large. Windows ranks what is drawn
@@ -224,7 +311,22 @@ pub(super) fn count(these: &[&ID3D12Resource], least: bool) {
     rank(these, if least { D3D12_RESIDENCY_PRIORITY_MINIMUM } else { D3D12_RESIDENCY_PRIORITY_HIGH });
 }
 
+/// These count as Windows has it by itself for what is drawn into and takes so many `bytes`: the larger, the more (one for every 10 MB).
+pub(super) fn count_by_size(these: &[&ID3D12Resource], bytes: u64) {
+    rank(these, D3D12_RESIDENCY_PRIORITY(D3D12_RESIDENCY_PRIORITY_HIGH.0 + (bytes / 10_000_000).min(0xffff) as i32));
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Twins nobody wrote go first, for a test.
+    pub(super) static TEST_UNWRITTEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// What was ranked on this thread, by its address, and how.
+    pub(super) static TEST_RANKED: std::cell::RefCell<Vec<(usize, i32)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 fn rank(these: &[&ID3D12Resource], how: D3D12_RESIDENCY_PRIORITY) {
+    #[cfg(test)]
+    TEST_RANKED.with_borrow_mut(|all| all.extend(these.iter().map(|r| (r.as_raw() as usize, how.0))));
     let Some(one) = these.first() else { return };
     let how = vec![how; these.len()];
     let all: Vec<Option<ID3D12Pageable>> = these.iter().map(|r| r.cast().ok()).collect();
@@ -251,7 +353,10 @@ mod tests {
 
     #[test]
     fn pictures_the_card_writes_come_first_on_trial() {
-        assert_eq!([None, Some("0"), Some(" 1 "), Some("2"), Some("3")].map(keeps), [Keeps::Nothing, Keeps::Nothing, Keeps::Small, Keeps::More, Keeps::Nothing]);
+        for (small, usual) in [(true, USUAL), (false, Keeps::Nothing)] {
+            let of = [None, Some("0"), Some(" 1 "), Some("2"), Some("3")].map(|said| keeps(said, small));
+            assert_eq!(of, [usual, Keeps::Nothing, Keeps::Small, Keeps::More, usual]);
+        }
         const MIB: u64 = 1 << 20;
         let [target, depth, unordered] = [1, 2, 4];
         for flags in [target, depth, unordered, target | unordered] {
@@ -262,6 +367,35 @@ mod tests {
         }
         // What is only read (8: no shader reads it).
         assert!(!comes_first(Keeps::More, MIB, 0) && !comes_first(Keeps::More, MIB, 8));
+    }
+
+    #[test]
+    fn twins_nobody_wrote_go_first_on_small_cards_when_asked() {
+        let said = [None, Some(""), Some("0"), Some(" 1 ")];
+        assert_eq!(said.map(|said| twins_first(said, true)), [false, false, false, true]);
+        assert_eq!(said.map(|said| twins_first(said, false)), [false; 4]);
+    }
+
+    #[test]
+    fn a_card_is_full_with_little_left_and_never_inside_a_processor() {
+        let of = |inside| [None, Some([0, LEFT]), Some([1, LEFT]), Some([9 * LEFT, LEFT])].map(|memory| is_full(memory, inside, None));
+        assert_eq!((of(false), of(true)), ([false, false, true, true], [false; 4]));
+    }
+
+    /// With the switch it is full from a tenth on, or half a gigabyte, where the engine's textures give way; those that only stay for later do not count.
+    #[test]
+    fn over_with_goes_sooner_only_when_asked() {
+        for usual in [false, true] {
+            assert_eq!([None, Some(""), Some("0"), Some(" 1 "), Some("2")].map(|said| goes(said, usual)), [usual, usual, false, true, usual]);
+        }
+        const MIB: u64 = 1 << 20;
+        for (room, line) in [(10_000 * MIB, 9_000 * MIB), (4096 * MIB, 3584 * MIB)] {
+            let of = |inside, later| [line, line + 1, room - LEFT, room - LEFT + 1].map(|used| is_full(Some([used, room]), inside, later));
+            assert_eq!([of(false, None), of(false, Some(0)), of(true, Some(0))], [[false, false, false, true], [false, true, true, true], [false; 4]]);
+            // (And never later than without the switch, however much of it is kept.)
+            assert_eq!([of(false, Some(1)), of(false, Some(room))], [[false, false, true, true], [false, false, false, true]]);
+        }
+        assert!(!is_full(None, false, Some(0)));
     }
 
     #[test]

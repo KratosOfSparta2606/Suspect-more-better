@@ -7,6 +7,7 @@
 //!
 //! The settings have the same as `scaling_mode`, in parts the engine has names for. Neither set, nothing is changed. Changed while the game runs, it
 //! counts from the title's next reset, which [`crate::render::upscaler`] asks for: there the title's upscaler is asked how large to draw ([`size`]).
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::*};
 
 use suspect_game::hooks::Function;
@@ -72,6 +73,20 @@ const LEAST_DRAWN: usize = 0x1FB_4300;
 static SIZE: AtomicUsize = AtomicUsize::new(0);
 static LEAST_AT: AtomicUsize = AtomicUsize::new(0);
 
+/// `SUSPECT_NATIVE_PC_SCALE_TILES=1`: what the title draws for its own upscaler has whole tiles too, as for DLSS and FSR ([`crate::render::upscaler::TILE`]).
+/// Only if asked for: whether that upscaler keeps to the size it is given here or works out its own again has not been seen.
+fn whole_tiles() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("SUSPECT_NATIVE_PC_SCALE_TILES").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// A side the title would draw, without the rest behind its last whole tile. (Less and never more: it may have made room for no more than it said.) All of
+/// the output stays that.
+fn without_rest(side: i32, output: i32) -> i32 {
+    const TILE: i32 = crate::render::upscaler::TILE as i32;
+    if (TILE..output).contains(&side) { side - side % TILE } else { side }
+}
+
 extern "system" fn size(upscaler: usize, width: *mut i32, height: *mut i32, of_width: i32, of_height: i32) -> i32 {
     let scale = f32::from_bits(crate::render::upscaler::own_part());
     let [is, most] = [0x90, 0x94].map(|at| (upscaler + at) as *mut f32);
@@ -84,7 +99,14 @@ extern "system" fn size(upscaler: usize, width: *mut i32, height: *mut i32, of_w
             tracing::info!("the title draws its world at {scale:.3} of the output's width and height from now on");
         }
         let title: extern "system" fn(usize, *mut i32, *mut i32, i32, i32) -> i32 = std::mem::transmute(SIZE.load(Acquire));
-        title(upscaler, width, height, of_width, of_height)
+        let said = title(upscaler, width, height, of_width, of_height);
+        if !whole_tiles() {
+            return said;
+        }
+        width.write(without_rest(width.read(), of_width));
+        height.write(without_rest(height.read(), of_height));
+        // (The answer ours gives in the same place for DLSS and FSR.)
+        height.read()
     }
 }
 
@@ -103,6 +125,9 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
     LEAST_AT.store(base + LEAST_DRAWN, Release);
     // SAFETY: the caller's; the bytes are compared first.
     unsafe { suspect_loader::detour(base + SIZES.rva, SIZES.entry, SIZES.rip_relative, size as *const () as usize, &SIZE) }.map_err(|e| format!("the title's scale: {e}"))?;
+    if whole_tiles() {
+        tracing::info!("the title draws whole tiles of its world for its own upscaler too (SUSPECT_NATIVE_PC_SCALE_TILES)");
+    }
     let scale = f32::from_bits(wished());
     if scale == TWO_THIRDS {
         return Ok(());
@@ -148,6 +173,14 @@ mod tests {
         assert_eq!(named(TWO_THIRDS, parts()), Some("2/3"));
         assert_eq!(named(1.0, parts()), Some("1/1"));
         assert_eq!(named(0.77, parts()), None);
+    }
+
+    #[test]
+    fn a_rest_of_a_tile_is_left_out_but_not_of_the_whole_output() {
+        // 2560x1440 at two thirds and three quarters, 3840x2160 at a half.
+        let sides = [(1706, 2560), (960, 1440), (1920, 2560), (1080, 1440), (1920, 3840), (1080, 2160)];
+        assert_eq!(sides.map(|(side, output)| without_rest(side, output)), [1696, 960, 1920, 1072, 1920, 1072]);
+        assert_eq!([(1920, 1920), (1080, 1080), (9, 40), (0, 0)].map(|(side, output)| without_rest(side, output)), [1920, 1080, 9, 0]);
     }
 
     #[test]

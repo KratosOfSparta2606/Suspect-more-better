@@ -3,9 +3,11 @@
 //! stars. A light that comes on over more than a point shows at once but for its rim. A lone point that comes on and stays is let through every fifth
 //! picture, until what is kept of it has caught up. (That is how the rule was measured: a history that jumps with it would let more points through.)
 //!
-//! `SUSPECT_NATIVE_CALM_REFLECTIONS=1`; without it nothing is made and nothing recorded, and DLSS gets the engine's picture. Ray Reconstruction, which
-//! wants the points as they are, always does. After OreoFR and Tweek (Mandy: the rule and its numbers) and ka1qux (clancy-larp), GPL-3.0-or-later.
-use std::sync::{Mutex, OnceLock};
+//! The menu's `calm_reflections` on (`SUSPECT_NATIVE_CALM_REFLECTIONS=1` at the start); without it nothing is made and nothing recorded, and DLSS gets the
+//! engine's picture. Ray Reconstruction, which wants the points as they are, always does. After OreoFR and Tweek (Mandy: the rule and its numbers) and
+//! ka1qux (clancy-larp), GPL-3.0-or-later.
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::*;
@@ -32,15 +34,17 @@ const GAP: Duration = Duration::from_millis(250);
 /// Lists on their way may still use a texture for so long.
 const STAYS: Duration = Duration::from_secs(5);
 
-fn wanted() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = std::env::var("SUSPECT_NATIVE_CALM_REFLECTIONS").is_ok_and(|v| v.trim() == "1");
-        if on {
-            tracing::info!("DLSS: points that flash in reflections are brought down before it gets the picture (SUSPECT_NATIVE_CALM_REFLECTIONS)");
-        }
-        on
-    })
+static ON: AtomicBool = AtomicBool::new(false);
+
+/// Points that flash brought down, or left as the engine has them: from the next picture on. Back on after more than [`GAP`], it begins anew.
+pub(crate) fn ask(on: bool) {
+    if !ON.swap(on, Relaxed)
+        && on
+        && let Some(kept) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+    {
+        // (It may have failed for a card that was full: it is tried again, and the log says again when it works.)
+        (kept.broken, kept.said) = (false, false);
+    }
 }
 
 /// A picture of the engine's for its upscaler, all of it at home.
@@ -75,6 +79,8 @@ struct Kept {
     /// Those that lists on their way may still use.
     left: Vec<(Instant, Made)>,
     broken: bool,
+    /// The log has that it works.
+    said: bool,
 }
 
 // SAFETY: D3D12's objects are free-threaded.
@@ -84,7 +90,7 @@ static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
 
 /// Records what makes the picture the upscaler is to get in the place of the engine's; it is at home. None: the engine's own.
 pub(super) fn record(device: &ID3D12Device, list: &ID3D12GraphicsCommandList7, of: &Picture) -> Option<ID3D12Resource> {
-    if !wanted() {
+    if !ON.load(Relaxed) {
         return None;
     }
     let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
@@ -93,10 +99,16 @@ pub(super) fn record(device: &ID3D12Device, list: &ID3D12GraphicsCommandList7, o
         return None;
     }
     match kept.record(device, list, of) {
-        Ok(ours) => Some(ours),
+        Ok(ours) => {
+            // (Said here, not when the row is turned on: with FSR or Ray Reconstruction that does nothing.)
+            if !std::mem::replace(&mut kept.said, true) {
+                tracing::info!("DLSS: points that flash in reflections are brought down before it gets the picture");
+            }
+            Some(ours)
+        }
         Err(why) => {
             kept.broken = true;
-            tracing::warn!("DLSS: points that flash in reflections stay from now on: {why}");
+            tracing::warn!("DLSS: points that flash in reflections stay until the next start, or until F1's row is turned off and on: {why}");
             None
         }
     }

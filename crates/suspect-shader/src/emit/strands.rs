@@ -31,39 +31,39 @@ const WIDTH: f32 = 0.5;
 /// 1,065,353,216, the number with the bits of 1.0.
 const ONE: f32 = 1_065_353_216.0;
 
-const LIT: u32 = 255;
+pub(super) const LIT: u32 = 255;
 const VCC: u32 = 106;
-const CLAMP: u32 = 1 << 15;
+pub(super) const CLAMP: u32 = 1 << 15;
 const HALF: u32 = 240;
 const F1: u32 = 242;
 const F_2: u32 = 245;
-const fn v(n: u32) -> u32 {
+pub(super) const fn v(n: u32) -> u32 {
     256 + n
 }
 const fn vop1(op: u32, to: u32, a: u32) -> u32 {
     0x7E00_0000 | to << 17 | op << 9 | a
 }
 /// `b` is a vector register's number.
-const fn vop2(op: u32, to: u32, a: u32, b: u32) -> u32 {
+pub(super) const fn vop2(op: u32, to: u32, a: u32, b: u32) -> u32 {
     op << 25 | to << 17 | b << 9 | a
 }
-const fn vop3(op: u32, to: u32) -> u32 {
+pub(super) const fn vop3(op: u32, to: u32) -> u32 {
     0xD400_0000 | op << 16 | to
 }
-const fn of(a: u32, b: u32, c: u32) -> u32 {
+pub(super) const fn of(a: u32, b: u32, c: u32) -> u32 {
     a | b << 9 | c << 18
 }
 const MOV: u32 = 0x01;
 const TO_U32: u32 = 0x07;
 const BYTE_1: u32 = 0x12;
 const RCP: u32 = 0x2A;
-const CNDMASK: u32 = 1;
+pub(super) const CNDMASK: u32 = 1;
 const SUB: u32 = 4;
-const MUL: u32 = 8;
-const MAX: u32 = 0x10;
+pub(super) const MUL: u32 = 8;
+pub(super) const MAX: u32 = 0x10;
 const FMA: u32 = 0x14B;
 /// The two-operand ones in the long form.
-const LONG: u32 = 0x100;
+pub(super) const LONG: u32 = 0x100;
 const WAIT_FOR_CONSTANTS: u32 = 0xBF8C_C07F;
 
 /// Words `put` in place of the program's own `has` at `at`.

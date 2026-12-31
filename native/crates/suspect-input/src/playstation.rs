@@ -534,13 +534,20 @@ struct Told {
     pad: Output,
     /// The last report, whether or not it went out.
     tried: Output,
-    /// When that one failed, and how many have since one went out.
-    failed: Option<std::time::Instant>,
+    /// When that one is to be told again, counted from here: it failed, or it
+    /// stopped the motors. And how many failed since one went out.
+    again: Option<std::time::Instant>,
     fails: u32,
     /// Whether the pad has confirmed that its speaker is on: by the last
     /// whole report. One that failed to turn it on changes nothing of that;
     /// one that failed to turn it off may have.
     speaker_on: bool,
+    /// How many reports that hold the motors still went out since they ran,
+    /// up to [`Self::STOPS`].
+    stops: u8,
+    /// Whether motors that stand still are left out of the reports: a
+    /// DualSense's.
+    rests: bool,
 }
 
 impl Told {
@@ -548,14 +555,22 @@ impl Told {
     /// 32 times: a write to a pad that does not take it holds up its input.
     const AGAIN: std::time::Duration = std::time::Duration::from_millis(200);
 
+    /// The motors are told to stop this often, as one that went out may still
+    /// be lost. Then a report says nothing of them until they run again: a
+    /// trigger's would cut off what another program plays, the audio haptics
+    /// above all.
+    const STOPS: u8 = 3;
+
+    /// The first report still stops the motors: a run that crashed may have
+    /// left them on.
     fn new(pad: Output) -> Told {
-        Told { pad, tried: pad, failed: None, fails: 0, speaker_on: false }
+        Told { pad, tried: pad, again: None, fails: 0, speaker_on: false, stops: Self::STOPS - 1, rests: true }
     }
 
     /// Whether `next` is to be sent.
     fn due(&self, next: &Output, now: std::time::Instant) -> bool {
         let wait = Self::AGAIN * (1 << self.fails.saturating_sub(1).min(5));
-        *next != self.tried || self.failed.is_some_and(|at| now.saturating_duration_since(at) >= wait)
+        *next != self.tried || self.again.is_some_and(|at| now.saturating_duration_since(at) >= wait)
     }
 
     /// The report that tells `next`.
@@ -563,6 +578,18 @@ impl Told {
         let triggers = resolve_trigger_transition(self.pad.triggers, next.triggers);
         let mut report =
             rumble_report_with_lightbar(pad, bluetooth, len, next.motors.0, next.motors.1, triggers, next.lightbar);
+        // Motors that run are in every report, as in SDL's driver: the pad may
+        // take one without them for their end.
+        if self.rests && next.motors == (0, 0) && !next.audio.haptics {
+            let left_out: u8 = match self.stops {
+                0 => 0,
+                // The stop again, with the audio haptics given back.
+                stops if stops < Self::STOPS => 0x02,
+                _ => 0x03,
+            };
+            report[if bluetooth { 3 } else { 1 }] &= !left_out;
+        }
+        // (Its checksum is of that too.)
         set_audio(pad, bluetooth, &mut report, next.audio);
         if let Some(lights) = player_lights_in_report(next.player, self.pad.player, next.lightbar.is_some()) {
             set_player_lights(pad, bluetooth, &mut report, lights);
@@ -573,8 +600,10 @@ impl Told {
     /// The report for `next` went out whole, or not.
     fn sent(&mut self, next: Output, went: bool, now: std::time::Instant) {
         self.tried = next;
-        self.failed = (!went).then_some(now);
         self.fails = if went { 0 } else { self.fails.saturating_add(1) };
+        let still = next.motors == (0, 0);
+        self.stops = if still { (self.stops + u8::from(went)).min(Self::STOPS) } else { 0 };
+        self.again = (!went || self.rests && still && self.stops < Self::STOPS).then_some(now);
         let on = next.audio.speaker == super::speaker::Audio::Speaker;
         self.speaker_on = on && (went || self.speaker_on);
         if went {
@@ -2446,6 +2475,8 @@ mod host {
             audio: PadAudio::new(speaker_left, false, speaker::mute_button().then_some(true)),
             player,
         });
+        // (`SUSPECT_NATIVE_DS_MOTORS_ALWAYS=1`: the motors in every report, as they were.)
+        told.rests = kind == Sony::DualSense && !super::env_flag("SUSPECT_NATIVE_DS_MOTORS_ALWAYS");
         // Held as it connects is no press.
         let mut mute_was_held = true;
         let mut write_failed = false;
@@ -3550,6 +3581,10 @@ mod tests {
         for (went, ms) in [(false, 2), (false, 202), (true, 602)] {
             assert_eq!(tell(&mut told, idle(), went, start, ms).unwrap()[3..5], [0, 0]);
         }
+        // Twice more, should the one that went out be lost: that is all.
+        for ms in [802, 1002] {
+            assert_eq!(tell(&mut told, idle(), true, start, ms).unwrap()[3..5], [0, 0]);
+        }
         assert!(tell(&mut told, idle(), true, start, 10_000).is_none());
         // The light bar, the mute light and the player lights go back too.
         let lit = Output {
@@ -3568,6 +3603,55 @@ mod tests {
             assert_eq!((report[2] & 0x11, report[9], report[44]), (0x11, 0, player_lights::normal(false)));
         }
         assert_eq!((told.pad.player, told.pad.audio.mute_light), (None, Some(false)));
+    }
+
+    /// Triggers alone, a vibration and its stop: whether each report names the
+    /// motors (0x01) and turns the audio haptics off (0x02).
+    #[test]
+    fn a_report_leaves_motors_that_stand_still_alone() {
+        let start = std::time::Instant::now();
+        let at = |ms: u64| start + std::time::Duration::from_millis(ms);
+        let pulled = Output { triggers: Triggers { left: [0; 11], right: [0x26; 11] }, ..idle() };
+        let buzzing = Output { motors: (0x8000, 0x4000), ..idle() };
+        for (bluetooth, length, shared) in [(false, 48, 1), (true, 547, 3)] {
+            let mut told = Told::new(idle());
+            // The two flags, and whether a motor runs, of the report for `next`, if one is due.
+            let mut tell = |next: Output, went: bool, ms: u64| {
+                told.due(&next, at(ms)).then(|| {
+                    let report = told.report(Sony::DualSense, bluetooth, length, &next);
+                    told.sent(next, went, at(ms));
+                    if bluetooth {
+                        assert_eq!(report[74..78], crc32(&[&[0xA2], &report[..74]]).to_le_bytes());
+                    }
+                    (report[shared] & 0x03, report[shared + 2] != 0 && report[shared + 3] != 0)
+                })
+            };
+            // The first stops what an earlier run may have left on.
+            assert_eq!(tell(pulled, true, 0), Some((0x01, false)));
+            assert_eq!(tell(idle(), true, 1), Some((0, false)));
+            assert_eq!(tell(idle(), true, 1000), None);
+            // While they run, a trigger's report has them too.
+            assert_eq!(tell(buzzing, true, 1001), Some((0x03, true)));
+            assert_eq!(tell(Output { triggers: pulled.triggers, ..buzzing }, true, 1002), Some((0x03, true)));
+            // The stop, until it goes out; then twice more; then nothing.
+            assert_eq!(tell(idle(), false, 1003), Some((0x03, false)));
+            assert_eq!(tell(idle(), true, 1203), Some((0x03, false)));
+            assert_eq!(tell(idle(), true, 1402), None);
+            assert_eq!(tell(idle(), true, 1403), Some((0x01, false)));
+            assert_eq!(tell(idle(), true, 1603), Some((0x01, false)));
+            assert_eq!(tell(idle(), true, 10_000), None);
+            assert_eq!(tell(pulled, true, 10_001), Some((0, false)));
+            // Our own haptics have them named as before.
+            let playing = Output { audio: PadAudio::new(speaker::Audio::Untouched, true, None), ..idle() };
+            assert_eq!(tell(playing, true, 10_002), Some((0x01, false)));
+            // Without the rest: always, and the stop once.
+            let mut told = Told::new(idle());
+            told.rests = false;
+            told.sent(buzzing, true, start);
+            told.sent(idle(), true, start);
+            assert!(!told.due(&idle(), at(10_000)));
+            assert_eq!(told.report(Sony::DualSense, bluetooth, length, &pulled)[shared] & 0x03, 0x03);
+        }
     }
 
     /// The speaker's path through reports that fail: what the pad is sent, and

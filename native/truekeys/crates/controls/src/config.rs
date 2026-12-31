@@ -1494,6 +1494,25 @@ WheelUp = SNIPER_ZOOM_IN_SECONDARY
     }
 
     #[test]
+    fn a_motorbike_leans_without_a_numpad() {
+        let (c, notes) = Config::parse(include_str!("../../../config/truekeys.ini"));
+        assert!(notes.is_empty(), "{notes:?}");
+        // What a key does to the stick's up / down in a vehicle: forward is up, -1.
+        let leans = |state: &str, key: &str| {
+            let targets = c.lookup(&c.chain(state, false), key_code(key).unwrap()).unwrap_or_default();
+            targets.iter().find_map(|t| match &t.what {
+                What::Action(n, _, v) if n == "VEH_MOVE_UD" => Some(*v),
+                _ => None,
+            })
+        };
+        assert_eq!(["LShift", "Num8", "LCtrl", "Num5"].map(|key| leans("motorbike", key)), [Some(-1.0), Some(-1.0), Some(1.0), Some(1.0)]);
+        // Only there: Shift is the bicycle's sprint, and a car's stick moves its arm.
+        for state in ["car", "bicycle", "boat", "heli", "plane", "passenger", "foot"] {
+            assert_eq!(["LShift", "LCtrl"].map(|key| leans(state, key)), [None, None], "{state}");
+        }
+    }
+
+    #[test]
     fn space_held_makes_the_parachutes_smoke() {
         let (c, notes) = Config::parse(include_str!("../../../config/truekeys.ini"));
         assert!(notes.is_empty(), "{notes:?}");

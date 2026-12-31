@@ -41,8 +41,13 @@ pub(super) struct Step {
     version: u32,
     /// The same for an NVIDIA card's: what changes for those alone costs nobody else a wait.
     nvidia: u32,
-    /// And for one of AMD's.
+    /// And for one of AMD's, but for those with a number of their own: RX 6000 and RX 7000 cards.
     amd: u32,
+    rdna2: u32,
+    rdna3: u32,
+    /// RX 7000 cards' last number with nothing in it that the later ones' of the same number has not: a file made for those up to it, as all were
+    /// before 3.3.0, is one of theirs ([`with_the_later`]).
+    parted: u32,
     /// And for one of Intel's.
     intel: u32,
     /// What the window calls it (`preload_ui`'s `LABELS`).
@@ -69,19 +74,24 @@ pub(super) const STEPS: [Step; 1] = [
     // each with samplers of its own; two of the programs of the indirect light, which go through their random places in order
     // (`emit::with_light_in_order`); the programs behind the reflections' rays, whose list has room for a ray to each point at 3840x2160
     // (`emit::has_thirds`); the lens of a scope, on pictures wider than 16:9 (`emit::has_wide_lens`); the strands of hair, with what blurs them
-    // (`emit::has_told_strands`); the first pass over the reflections, with twice the rays, and the power cables, which keep all of their pixels
+    // (`emit::has_told_strands`); the first pass over the reflections, with twice the rays, and the power cables, which kept all of their pixels
     // (`by_hash/code.rs` of `suspect-shader`); and our own programs, for the one that gathers the indirect light, which evens a light of few frames
     // out. On AMD's cards those as well that open a texture by a place of 16 bits, those that gather the light in fog and clouds, which count
     // exactly there (31 of the 64), and the title's own program for the sun's shadow (`SHORT_PLACES`, `EXACT` and `ours.rs` of `suspect-pack`). On cards
     // of neither maker those as well that name barycentrics. Every other is taken from the file before. 6 on AMD's: six more programs that leave at the
     // kill and the rain (`emit::LEAVE_AT_THE_KILL`, `RAIN`), and an end to six walks along rays that had none. 6 on Intel's: all are made again, for the atomics of the
-    // title's buffers with a format (`emit::TYPED_UAVS`). 7: and those of our own programs (`shaders/replace/heap_counts.hlsli`).)
-    Step { file: "render.pack", tag: b"HUSTLER2", version: 5, nvidia: 6, amd: 6, intel: 7, label: "native.step.programs", room: 2 << 30, make: Some(super::programs::make) },
+    // title's buffers with a format (`emit::TYPED_UAVS`). 7: and those of our own programs (`shaders/replace/heap_counts.hlsli`).
+    // 7 on NVIDIA's and 6 on cards of neither maker: the end to those walks along rays, which AMD's and Intel's have already, in the programs that
+    // are ours there: all six, and on NVIDIA's three (`3d121c93c7f9a057`, `a74a0746279f960d`, `aeb93e0888250bd3`). With them, and as 7 on AMD's and 8
+    // on Intel's: the power cables as the title has them, the light on water, the opaque reflections, and the indirect light where every probe
+    // faces elsewhere (`CABLES` and `MENDED` of `suspect-pack`). RX 6000 and 7000 cards had AMD's 6 before they had numbers of their own, and go on
+    // from there. The former's word got more behind it, so theirs is made again.)
+    Step { file: "render.pack", tag: b"HUSTLER2", version: 6, nvidia: 7, amd: 7, rdna2: 7, rdna3: 7, parted: 6, intel: 8, label: "native.step.programs", room: 2 << 30, make: Some(super::programs::make) },
 ];
 
 /// The raw forms of the programs behind the reflections, for players who want those (`rr_raw`): the program does without. The other pack stays as it
 /// is, so nobody waits for that again. (3: without the material masks, which stay in their usual form.)
-const RAW: [Step; 1] = [Step { file: "render.raw.pack", tag: b"HUSTLER2", version: 3, nvidia: 3, amd: 3, intel: 4, label: "native.step.programs", room: 64 << 20, make: Some(super::programs::make_raw) }];
+const RAW: [Step; 1] = [Step { file: "render.raw.pack", tag: b"HUSTLER2", version: 3, nvidia: 3, amd: 3, rdna2: 3, rdna3: 3, parted: 3, intel: 4, label: "native.step.programs", room: 64 << 20, make: Some(super::programs::make_raw) }];
 
 /// Whether the raw forms are still to be made.
 pub(super) fn wants_raw(folder: &Path, build: &str) -> bool {
@@ -100,7 +110,7 @@ pub(super) fn raw(game: &Path, folder: &Path, build: &str) -> Result<()> {
 
 /// The programs mods bring, which the game's own files do not have ([`super::programs::gather`]): a small pack beside the big one, of the same converter.
 const MORE: [Step; 1] =
-    [Step { file: "render.more.pack", tag: b"HUSTLER2", version: STEPS[0].version, nvidia: STEPS[0].nvidia, amd: STEPS[0].amd, intel: STEPS[0].intel, label: "native.step.programs", room: 64 << 20, make: Some(super::programs::make_more) }];
+    [Step { file: "render.more.pack", room: 64 << 20, make: Some(super::programs::make_more), ..STEPS[0] }];
 
 /// Whether it is still to be made. `new`: there are programs since that are not in it.
 pub(super) fn wants_more(folder: &Path, build: &str, new: bool) -> bool {
@@ -155,11 +165,21 @@ pub(super) fn list(folder: &Path, game: &Path, from: &[PathBuf], given: Option<&
 /// So much of the disk is left alone.
 const SPARE: u64 = 1 << 30;
 
+/// `build` for an RX 7000 card with the word for it that it had with the later ones. `None`: it is no such card, or one whose programs are made in a way
+/// that came after that (`suspect_pack::Card::one_view`).
+fn with_the_later(build: &str) -> Option<String> {
+    let (game, card) = build.split_once(' ')?;
+    let card: suspect_pack::Card = card.parse().ok()?;
+    (card.rdna3 && !card.one_view).then(|| format!("{game} {}", suspect_pack::Card { rdna3: false, ..card }))
+}
+
 impl Step {
     /// This step's number for the kind of card `build` names.
     fn version(&self, build: &str) -> u32 {
         match build.split_once(' ') {
             Some((_, card)) if card.starts_with("nvidia-") => self.nvidia,
+            Some((_, card)) if card.contains("-rdna2") => self.rdna2,
+            Some((_, card)) if card.contains("-rdna3") => self.rdna3,
             Some((_, card)) if card.starts_with("amd-") => self.amd,
             Some((_, card)) if card.starts_with("intel-") => self.intel,
             _ => self.version,
@@ -180,12 +200,18 @@ impl Step {
         format!("{build} {} {bytes}", self.version(build))
     }
 
+    /// Whether `note` says of a file of so many bytes that `version` made it for `build`.
+    fn says(&self, note: &str, build: &str, version: u32, bytes: u64) -> bool {
+        let of = |build: &str| note.trim() == format!("{build} {version} {bytes}");
+        of(build) || version <= self.parted && with_the_later(build).is_some_and(|build| of(&build))
+    }
+
     /// The file there is, if it is whole and the version before this one made it for `build`.
     fn before(&self, folder: &Path, build: &str) -> Option<PathBuf> {
         let file = folder.join(self.file);
         let bytes = self.whole(&file).filter(|_| !self.damaged(folder).exists())?;
         let note = std::fs::read_to_string(self.note(folder)).ok()?;
-        (note.trim() == format!("{build} {} {bytes}", self.version(build).checked_sub(1)?)).then_some(file)
+        self.says(&note, build, self.version(build).checked_sub(1)?, bytes).then_some(file)
     }
 
     fn work(&self, folder: &Path, build: &str) -> PathBuf {
@@ -204,7 +230,7 @@ impl Step {
     /// (One without a note was put there by hand, as before there were notes.)
     fn is_there(&self, folder: &Path, build: &str) -> bool {
         let Some(bytes) = self.whole(&folder.join(self.file)).filter(|_| !self.damaged(folder).exists()) else { return false };
-        std::fs::read_to_string(self.note(folder)).map_or(true, |note| note.trim() == self.from(build, bytes))
+        std::fs::read_to_string(self.note(folder)).map_or(true, |note| self.says(&note, build, self.version(build), bytes))
     }
 }
 
@@ -314,7 +340,7 @@ mod tests {
     }
 
     fn step(make: fn(&Task) -> Result<()>) -> Step {
-        Step { file: "render.pack", tag: b"HUSTLER2", version: 1, nvidia: 1, amd: 1, intel: 1, label: "native.step.programs", room: 1 << 10, make: Some(make) }
+        Step { file: "render.pack", tag: b"HUSTLER2", version: 1, nvidia: 1, amd: 1, rdna2: 1, rdna3: 1, parted: 1, intel: 1, label: "native.step.programs", room: 1 << 10, make: Some(make) }
     }
 
     #[test]
@@ -369,7 +395,9 @@ mod tests {
         assert!(!wants_more(&folder, GAME, false) && wants_more(&folder, OTHER, false));
         wants(b"more");
         assert!(super::super::programs::gather(&folder, &wanted).unwrap() == 1 && wants_more(&folder, GAME, true));
-        assert_eq!((MORE[0].version, MORE[0].nvidia, MORE[0].amd, MORE[0].intel), (STEPS[0].version, STEPS[0].nvidia, STEPS[0].amd, STEPS[0].intel));
+        for card in ["nvidia-32", "amd-64-later", "amd-64-rdna2", "amd-64-rdna3", "intel-32", "other-32"].map(|card| format!("{GAME} {card}")) {
+            assert_eq!(MORE[0].version(&card), STEPS[0].version(&card));
+        }
     }
 
     #[test]
@@ -412,11 +440,18 @@ mod tests {
         assert_eq!((missing(&folder, &nvidia, &new).len(), made()), (1, b"without".to_vec()));
         all(&game, &folder, &nvidia, &new).unwrap();
         assert_eq!((missing(&folder, &nvidia, &new).len(), made()), (0, b"with".to_vec()));
-        // One with another number for AMD's costs neither NVIDIA's owners nor those of other cards anything.
-        let theirs = [Step { amd: 2, ..step(there) }];
-        for (card, waits) in [("nvidia-32", 0), ("other-32", 0), ("amd-64-later", 1), ("amd-64-rdna2", 1)] {
-            all(&game, &folder, &format!("{GAME} {card}"), &old).unwrap();
-            assert_eq!(missing(&folder, &format!("{GAME} {card}"), &theirs).len(), waits, "{card}");
+        // One with another number for AMD's costs neither NVIDIA's owners nor those of other cards anything; nor one for a kind of AMD's the other kinds'.
+        for (theirs, their) in [
+            ([Step { amd: 2, ..step(there) }], "amd-64-later"),
+            ([Step { rdna2: 2, ..step(there) }], "amd-64-rdna2-going-on-clean"),
+            ([Step { rdna3: 2, ..step(there) }], "amd-64-rdna3"),
+        ] {
+            for card in ["nvidia-32", "other-32", "intel-32", "amd-64-later", "amd-64-rdna2-going-on-clean", "amd-64-rdna3"] {
+                let build = format!("{GAME} {card}");
+                all(&game, &folder, &build, &old).unwrap();
+                assert_eq!(missing(&folder, &build, &theirs).len(), usize::from(card == their), "{card}, another number for {their}");
+                assert_eq!(theirs[0].before(&folder, &build).is_some(), card == their, "{card}");
+            }
         }
         // Nor does one with another number for Intel's.
         for (card, waits) in [("nvidia-32", 0), ("other-32", 0), ("amd-64-later", 0), ("intel-32", 1)] {
@@ -439,6 +474,40 @@ mod tests {
         std::fs::remove_file(new[0].damaged(&folder)).unwrap();
         std::fs::remove_file(new[0].note(&folder)).unwrap();
         assert!(new[0].before(&folder, &nvidia).is_none());
+    }
+
+    /// RX 7000 cards had their files made with the later ones' until those got a word of their own: they keep them, and take from them what has not
+    /// changed when something has. Nobody else's counts as theirs, nor one of the later ones' from after that.
+    #[test]
+    fn an_rx_7000_card_keeps_the_file_it_has_from_the_later_ones() {
+        let at = Scratch::new("parted");
+        let (game, folder) = (at.0.join("game.exe"), at.0.join("native"));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(&game, b"12345678").unwrap();
+        let build = |card: &str| format!("{GAME} {card}");
+        let (now, next) = ([step(stand_in)], Step { rdna3: 2, ..step(stand_in) });
+        let apart = Step { amd: 2, rdna3: 2, ..step(stand_in) };
+        for (had, has, keeps) in [
+            ("amd-64-later", "amd-64-rdna3", true),
+            ("amd-64-later-going-on-try8-without-rays", "amd-64-rdna3-going-on-try8-without-rays", true),
+            // (With something else, or with one view at a time, which none had before.)
+            ("amd-64-later", "amd-64-rdna3-going-on", false),
+            ("amd-64-later", "amd-64-rdna3-one-view", false),
+            ("amd-64-rdna3", "amd-64-later", false),
+            ("amd-64-later", "amd-64-rdna2", false),
+            ("amd-64-rdna2", "amd-64-rdna3", false),
+            ("nvidia-32", "amd-64-rdna3", false),
+        ] {
+            // (The file of the case before might do for this one, and stay with its own note.)
+            std::fs::remove_dir_all(&folder).unwrap();
+            std::fs::create_dir_all(&folder).unwrap();
+            all(&game, &folder, &build(had), &now).unwrap();
+            assert_eq!(missing(&folder, &build(has), &now).is_empty(), keeps, "{has} has {had}'s");
+            assert_eq!(next.before(&folder, &build(has)).is_some(), keeps, "{has} takes from {had}'s");
+        }
+        // Both have changed since, each in its own way.
+        all(&game, &folder, &build("amd-64-later"), std::slice::from_ref(&apart)).unwrap();
+        assert!(!apart.is_there(&folder, &build("amd-64-rdna3")) && Step { rdna3: 3, ..apart }.before(&folder, &build("amd-64-rdna3")).is_none());
     }
 
     #[test]

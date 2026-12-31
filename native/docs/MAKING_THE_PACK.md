@@ -126,7 +126,7 @@ them over into `render.more.bin` beside the packs and converts them within secon
 
 What is made stays in the step's folder with a row for each program and a digest, so a stopped start goes on behind the last whole program.
 The converter makes different programs for NVIDIA, AMD and others and for the most lanes of a wave, so a pack is for one kind of card
-(`nvidia-32`, `amd-64-rdna2`, `amd-64-later`, `intel-32`, `other-32`), and is made again when another is put in.
+(`nvidia-32`, `amd-64-rdna2`, `amd-64-rdna3`, `amd-64-later`, `intel-32`, `other-32`), and is made again when another is put in.
 Cards that are neither NVIDIA's nor AMD's get pixel programs that name barycentrics only where they read them: Intel's Arc A series has none and refuses the
 others, which was two pipelines in five. 468 of 8,616 pixel programs read them and are still refused there. (Not tried on such a card.)
 
@@ -137,7 +137,7 @@ The compiler of Intel's driver ended with `0xC0000409` on an Arc B570 (driver 32
 by itself, and in a compute program of one wave a fence stands before every access to the group's memory. Under Wine another compiler is at work and the
 word stays `other-32`. (Not tried here on such a card.)
 
-## AMD's cards (`amd-64-rdna2`, `amd-64-later`)
+## AMD's cards (`amd-64-rdna2`, `amd-64-rdna3`, `amd-64-later`)
 
 With the packs named `amd-64` RX 6000 cards were lost within the first minutes, at addresses that belong to the heaps for views and hold nothing. AMD's compiler may
 work out the address of a view from the number of a lane that does not run, and does so before the number is bounded. Since there are two words
@@ -147,15 +147,27 @@ for AMD's cards (`emit::set_radeon`, all of it Vodka's, see `NOTICE.md`), which 
   last thing done to a program, because the clean-up before it takes such reads away as needless;
 * no lane asks its quad whether it goes on past a kill: on RX 6000 cards killed lanes leave there, on later ones all go on, and what the killed ones
   write is thrown away. On RX 6000 cards the neighbours of a killed lane so read textures at a wrong level: thin stepped lines above trees (issue 1303).
-  `SUSPECT_NATIVE_KILLS_GO_ON=1` has all lanes go on there too, in a pack of its own word, `amd-64-rdna2-going-on`; on trial, since a wrong form of these
-  programs costs AMD's driver the card. On later cards the killed lanes of seven programs, most of them of glass, leave at the kill all the same
+  With `SUSPECT_NATIVE_KILLS_GO_ON=1` all lanes go on there too, in a pack of its own word, `amd-64-rdna2-going-on`; not by itself, as nobody has
+  run it on such a card. On later cards the killed lanes of seven programs, most of them of glass, leave at the kill all the same
   (`emit::LEAVE_AT_THE_KILL`): AMD's own driver lost the card over them. Mesa's gives their neighbours numbers that are none, and panes of glass
   sparkled in green and red on an RX 9070, so under Wine six of them go on, in a pack of the word `amd-64-later-going-on`
   (`SUSPECT_NATIVE_KILLS_GO_ON=0`: they leave there too);
 * what the threads of a group hand each other through a view behind a barrier is coherent for the whole card;
 * `3e28ebd6128bd351` says of its places that they differ between lanes, on RX 6000 cards.
 
-Which of the two kinds a card is goes by its number (`darner_pack::is_rdna2`). NVIDIA's programs are the same as before, byte for byte.
+Which of the kinds a card is goes by its number (`suspect_pack::is_rdna2`, `is_rdna3`); one nobody knows is a later one. NVIDIA's programs are the same as
+before, byte for byte.
+
+Each kind has a version number of its own (`Step` in `apps/suspect/src/native/making.rs`), so that a change for one costs the others no wait. RX 7000 cards
+had the later ones' word until 3.3.0 and have the same programs: a pack that is there stays (`with_the_later`). What more is in the word:
+
+* `-clean` (on trial, meant for RX 6000 cards, `SUSPECT_NATIVE_RADEON_CLEAN=1`): the clean-up of NVIDIA's programs, and nothing else of what those have.
+  Places in the heap stay bounded, marks for places that differ between lanes stay, no view is moved above its branch, and every branch is put on its
+  plain condition once more behind it;
+* `-one-view` (RX 7000 cards, on trial, `SUSPECT_NATIVE_RADEON_ONE_VIEW=1`): compute programs too read a place all lanes have together of the first, and in
+  our own programs with shadows by rays a wave opens the views its lanes want one at a time (`shaders/replace/one_view.hlsli`).
+
+None of it has run on an AMD card here.
 
 ## Constants at rows the driver does not know (NVIDIA, version 4)
 
@@ -210,13 +222,16 @@ clear the sums all then add to. The fence is before the writes and counts too fo
 
 **The depth is tested first where only the loops' limit discards (the same version).** The converter ends a loop that goes on for too long, and a pixel
 program then discards. That one discard kept the word from 674 programs that nothing but their colours comes of them, and with it the early test of the
-depth. Now it does not count (`lean_writes_outputs_alone`). `stops.rs` of `suspect-pack` names them, for those who have a pack already. What it gains is
-not measured.
+depth. Now it does not count (`lean_writes_outputs_alone`). What it gains is not measured.
 
-**Twice the rays in the first pass over the reflections, and whole power cables (the same version).** That pass (`63381c3250b287fa`, `ff6fdf23ce0b9048`) gives
+**Twice the rays in the first pass over the reflections (the same version).** That pass (`63381c3250b287fa`, `ff6fdf23ce0b9048`) gives
 each cell of 2 by 2 drawn pixels the mean of a few rays. Where one was left, and it met something bright, the cell showed as a bright square on rough
-ground. The pixel programs of the cables (`d42a2d8a9d2c954a`, `ff25dd14b2e3c94b`) take pixels away by a noise that changes every frame, of which an upscaler
-makes a frayed rope. One or two words each in `by_hash/code.rs`.
+ground. Two words each in `by_hash/code.rs`.
+
+**Water, reflections and indirect light, on every card (version 7 for NVIDIA and AMD, 8 for Intel, 6 for the others).** Three programs have words of their own in
+`by_hash/code.rs` (`MENDED` of `suspect-pack`): the light on water leaves out texels that had no ray (`9a33a94e28209a2f`), the opaque reflections do not drop their history
+for what few rays say (`71883e40620a567a`), and a point whose probes all face elsewhere is lit by the least wrong one (`4078fdca31351a73`). The power cables
+(`d42a2d8a9d2c954a`, `ff25dd14b2e3c94b`), which kept all of their pixels for one version and came out too thick, are the title's again.
 
 **AMD's cards alone (version 5).** Three more pixel programs cut a place of 16 bits again behind the first lane's read (`SHORT_PLACES`); 31 of the 64 that
 gather the light in fog and clouds work their floats out exactly (below); the indirect light's probes (`39f0e9aeb156a61c`) look for a free cell in a loop, where
@@ -234,7 +249,11 @@ it here, is not known: one of those cards has to try. `7c1419b5888b6d38` is our 
 
 **What a new version costs.** `make` takes the pack of the version before (`--before`), and only what has changed is converted. Version 5 for NVIDIA's
 cards (4 elsewhere) changed some eighty programs. The next one (6 there, 5 elsewhere) changes some 900, most of them the 674 above, and on cards of
-neither maker those as well that name barycentrics. From an older version than the one before, everything is made again.
+neither maker those as well that name barycentrics. The one behind it (7 there, 6 elsewhere) gives the walks along
+rays in our own programs an end, and makes eight of the title's again on every card (`CABLES`, `CABLE_SHADOWS` and `MENDED`); that of AMD's cards beside it (7) makes
+ten more, that of Intel's (8) all. Our own are copied from the application, and the pairs and the second forms of the refused ones are converted, as for
+every version. `anew` of `suspect-pack` says what a version makes otherwise, for each kind of card; whoever changes a program names it there. From an
+older version than the one before, everything is made again.
 
 ## Programs a driver refuses (NVIDIA, version 4)
 

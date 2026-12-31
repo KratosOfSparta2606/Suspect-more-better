@@ -659,7 +659,7 @@ const SUSPECTS: &[Setting] = &[
         key: "first_person",
         page: Page::Picture,
         label: "First-person view",
-        about: "The view from the character's eyes, on foot and driving (the title has it, no control of its reaches it). F7 switches it too. Game build b99f876b only.",
+        about: "The view from the character's eyes, on foot and driving. F7 switches it too. On a PlayStation controller, hold Create (Share) and click the touchpad. To use another button: Controls > Controller bindings. Game build b99f876b only.",
         target: Target::FirstPerson,
         choices: SWITCH,
         when: When::Now,
@@ -805,7 +805,7 @@ const SUSPECTS: &[Setting] = &[
         key: "sync_interval",
         page: Page::Picture,
         label: "Sync interval",
-        about: "Display refreshes a frame; it sets the frame rate only while the frame-rate cap is 0.",
+        about: "VSync: how many screen refreshes each frame waits for, whatever the frame rate cap. With NVIDIA's frame generation (Streamline) each one, real or generated, waits for just one, whatever the number: at 2x, a 60 Hz screen leaves 30 real frames a second. With any other frame generation none waits.",
         // video.vSync: frame_settings_target_fps.
         target: field(0x664, Kind::U32),
         choices: &[c("1", 1.0), c("2", 2.0), c("3", 3.0), c("4", 4.0)],

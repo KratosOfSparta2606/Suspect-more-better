@@ -1215,12 +1215,15 @@ mod tests {
         }
     }
 
-    /// Every replacement fits in its stretch, on whole instructions' words, inside the code.
+    /// Every replacement fits in its stretch, on whole instructions' words, inside the code, and no stretch of a program reaches into another.
     #[test]
     fn replacements_fit_their_stretch() {
-        for r in CODE.iter().chain(RADEON_CODE) {
+        let all: Vec<&Code> = CODE.iter().chain(RADEON_CODE).collect();
+        for (i, r) in all.iter().enumerate() {
             assert!(r.from < r.to && r.to <= r.len && r.from % 4 == 0 && r.to % 4 == 0);
             assert!(r.words.len() * 4 <= r.to - r.from, "{:x} at {:x}", r.fnv, r.from);
+            let meets = |o: &&Code| (o.len, o.fnv) == (r.len, r.fnv) && o.from < r.to && r.from < o.to;
+            assert!(!all[..i].iter().any(meets), "{:x} at {:x}: replaced twice", r.fnv, r.from);
         }
     }
 
@@ -1245,6 +1248,123 @@ mod tests {
         // To the last byte of the stretch: nothing of the title's code is left standing half.
         assert_eq!(rule.words.len() * 4, rule.to - rule.from);
         assert_eq!(text.last().unwrap(), "s_endpgm");
+    }
+
+    /// The one stretch of [`CODE`] that begins at `from` in the program of that length and key.
+    #[cfg(windows)]
+    fn stretch(len: usize, fnv: u64, from: usize) -> &'static [u32] {
+        CODE.iter().find(|r| (r.len, r.fnv, r.from) == (len, fnv, from)).unwrap().words
+    }
+
+    /// `v_mov_b32 v<to>, <from>`: a source's code, 256 on for a vector register.
+    #[cfg(windows)]
+    const fn mov(to: u32, from: u32) -> u32 {
+        0x7E00_0200 | to << 17 | from
+    }
+
+    /// On the card: a probe of the indirect light counts as before where it faces as the point does, and the less the more it is turned away,
+    /// down to nothing; four that are turned away still send the program to its second search.
+    #[cfg(windows)]
+    #[test]
+    fn a_probe_that_faces_elsewhere_counts_for_a_little() {
+        use crate::emit::buffer_tests::gpu::{build_valu_cs, run_cases};
+        const ZERO: u32 = 128;
+        const ONE: u32 = 242;
+        let words = stretch(3712, 0x8cb5_dcab_cad6_1f24, 0x690);
+        // The point faces along x (v4, v5, v3), and the probe lies that way by the cosine in v1 and the sine in v2, at any distance.
+        let mut body = vec![mov(4, ONE), mov(5, ZERO), mov(3, ZERO), mov(14, ZERO), mov(19, 256 + 1), mov(23, 256 + 2), mov(17, ZERO)];
+        body.extend_from_slice(&words[1..21]);
+        body.push(mov(0, 256 + 16));
+        let cases = [1.0f32, 0.97, 0.95, 0.9, 0.5, 0.0, -0.5, -1.0].map(|c| [(3.0 * c).to_bits(), (3.0 * (1.0 - c * c).sqrt()).to_bits(), 0, 0]);
+        run_cases(&build_valu_cs(&body), &cases, |backend, case, got| {
+            let (cosine, got) = (f32::from_bits(case[0]) / 3.0, f32::from_bits(got));
+            let want = (20.0 * (cosine - 0.95)).clamp(0.0, 1.0).max(5e-5 * (1.0 + cosine));
+            assert!((got - want).abs() <= 1e-5 + want * 1e-4, "{backend}: {got} for {cosine}, not {want}");
+            assert!(cosine > 0.9501 || 4.0 * got < 0.01, "{backend}: the second search is left out at {cosine}");
+            assert!(got > 0.0 || cosine < -0.99, "{backend}: nothing is left at {cosine}");
+        });
+    }
+
+    /// On the card: the history of a reflection made of few rays is dropped by a change of light and not by the few rays' own noise, and that of
+    /// many rays goes by their spread as before.
+    #[cfg(windows)]
+    #[test]
+    fn few_rays_do_not_drop_a_reflections_history() {
+        use crate::emit::buffer_tests::gpu::{build_valu_cs, run_cases};
+        let of = |from| stretch(8512, 0x425f_4f8e_ab8c_7578, from);
+        // Two rays' points (v1, v2; two halves each) from a pixel at nought: the weight kept is the nearer one's, whichever comes first.
+        let mut body = vec![of(0x69c)[0], mov(38, 128), mov(43, 256 + 1)];
+        body.extend_from_slice(of(0x870));
+        body.push(mov(43, 256 + 2));
+        body.extend_from_slice(of(0x870));
+        body.extend([of(0xc64)[0], mov(0, 256 + 47)]);
+        const ONE: u32 = 0x3C00;
+        const TWO: u32 = 0x4000;
+        let cases = [([ONE, TWO << 16], 1.0 / 6.0), ([TWO, ONE << 16], 1.0 / 6.0), ([0, TWO], 1.0), ([TWO, TWO << 16], 1.0f32 / 21.0)];
+        run_cases(&build_valu_cs(&body), &cases.map(|c| [c.0[0], c.0[1], 0, 0]), |backend, case, got| {
+            let (got, want) = (f32::from_bits(got), cases.iter().find(|c| c.0 == case[..2]).unwrap().1);
+            assert!((got - want).abs() < 1e-3, "{backend}: {got} for {case:x?}, not {want}");
+        });
+        // The heaviest ray's share of all (v1), the mean and the spread of the rays (v2, v3) and the history (v4), on the same surface.
+        let mut body = vec![mov(47, 256 + 1), mov(11, 256 + 2), mov(17, 256 + 3), mov(16, 256 + 3), mov(18, 256 + 3), mov(25, 256 + 4), mov(30, 255), ONE];
+        body.extend_from_slice(&of(0x1c00)[..12]);
+        body.extend_from_slice(&of(0x1c00)[30..32]);
+        body.push(mov(0, 256 + 10));
+        let cases: [([f32; 4], f32); 9] = [
+            // One ray: as good as whole near it, gone where the light came or went.
+            ([1.0, 1.0, 0.0, 1.4], 1.0),
+            ([1.0, 1.0, 0.0, 0.6], 1.0),
+            ([1.0, 1.0, 0.0, 2.1], 0.0),
+            ([1.0, 1.0, 0.0, 0.0], 0.0),
+            // Four that happen to agree: half the doubt.
+            ([0.25, 1.0, 0.05, 1.375], 0.5),
+            ([0.25, 1.0, 0.05, 1.6], 0.0),
+            // Sixteen: their own spread.
+            ([0.0625, 1.0, 0.4, 2.2], 0.5),
+            ([0.0625, 1.0, 0.4, 1.7], 1.0),
+            // Nothing but dark: a history with light in it goes.
+            ([1.0, 0.0, 0.0, 0.5], 0.0),
+        ];
+        run_cases(&build_valu_cs(&body), &cases.map(|c| c.0.map(f32::to_bits)), |backend, case, got| {
+            let (case, got) = (case.map(f32::from_bits), f32::from_bits(got));
+            let want = cases.iter().find(|c| c.0 == case).unwrap().1;
+            assert!((got - want).abs() < 1e-3, "{backend}: {got} for {case:?}, not {want}");
+        });
+    }
+
+    /// The water's light around a pixel: every read of it is followed by the read of the same texel's ray id, and the light of a texel without a
+    /// ray is nought from there on. The code around the two stretches is not here; their jumps land in them or behind the first.
+    #[test]
+    fn the_waters_light_is_read_with_its_rays_id() {
+        const FIRST: usize = 0x12210;
+        const BACK: usize = 0x12460;
+        let mut code = vec![S_NOP; BACK / 4 + 1];
+        for r in CODE.iter().filter(|r| (r.len, r.fnv) == (78528, 0x50dd_1599_dd20_8467) && [FIRST, BACK].contains(&r.from)) {
+            code[r.from / 4..][..r.words.len()].copy_from_slice(r.words);
+        }
+        let code: Vec<u8> = code.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let all = crate::gfx10::decode(&code).unwrap();
+        let text: Vec<String> = all.iter().filter(|i| i.offset >= FIRST).map(|i| i.text(true)).collect();
+        let light: Vec<usize> = (0..text.len()).filter(|&i| text[i].starts_with("image_load v[21:23], ")).collect();
+        assert_eq!(light.len(), 4, "{text:#?}");
+        for i in light {
+            let id = text[i].replace("v[21:23]", "v25").replace("s[24:31] dmask:0x7", "s[16:23]");
+            let after = [
+                id.as_str(),
+                "s_waitcnt vmcnt(0)",
+                "v_and_b32 v25, lit(0x20000000), v25",
+                "v_cmp_eq_u32 vcc, 0, v25",
+                "v_cndmask_b32 v21, 0, v21, vcc",
+                "v_cndmask_b32 v22, 0, v22, vcc",
+                "v_cndmask_b32 v23, 0, v23, vcc",
+            ];
+            assert_eq!(text[i + 1..][..after.len()], after);
+            assert_ne!(id, text[i]);
+        }
+        // Whoever looked at another texel is back with the others before the light is counted.
+        let count = |what: &str| text.iter().filter(|t| *t == what).count();
+        assert_eq!((count("s_mov_b64 s[0:1], exec"), count("s_mov_b64 exec, s[0:1]")), (3, 3));
+        assert_eq!(text[2], "s_load_dwordx8 s[16:23], s[72:73], 0x0000c0");
     }
 
     /// A lighting tile's word is the same in the title's programs ([`CODE`], "Lighting tiles") and in ours in the place of

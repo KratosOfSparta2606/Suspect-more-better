@@ -252,7 +252,7 @@ pub(super) fn wanted() -> Result<u32, String> {
 }
 
 /// So many are made to each frame by now, whoever makes them.
-pub(super) fn to_a_frame() -> u32 {
+pub(crate) fn to_a_frame() -> u32 {
     if super::streamline::live() { super::streamline::generated() } else { wanted().unwrap_or(0) }
 }
 

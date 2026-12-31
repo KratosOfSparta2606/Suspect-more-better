@@ -103,6 +103,11 @@ fn begin(game: &Path) -> std::io::Result<()> {
             tracing::info!(file = %file.display(), "keyboard and mouse: R held chokes whoever is held again (F24)");
         }
         let now = chokes.or(now);
+        let rides = riding(now.as_ref().unwrap_or(&theirs));
+        if rides.is_some() {
+            tracing::info!(file = %file.display(), "keyboard and mouse: left Shift and left Ctrl lean on motorbikes now, as Num8 and Num5 do");
+        }
+        let now = rides.or(now);
         let back = pressed(now.as_ref().unwrap_or(&theirs)).map(|(text, keys)| {
             let keys = keys.join(", ");
             tracing::info!(file = %file.display(), "keyboard and mouse: other lines press {keys}, which [native] did not have: put back");
@@ -410,6 +415,46 @@ fn choking(text: &str) -> Option<String> {
     }
     let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
     done.iter().all(|d| *d).then(|| lines.join(end) + end)
+}
+
+/// A file made before the usual one had them, with the keys beside W A S D that lean on a motorbike. `None`: that section has lines already, the lean is not on
+/// the numpad as it was, or one of the two keys is the player's for something else at the wheel.
+fn riding(text: &str) -> Option<String> {
+    const WAS: [(&str, &str); 2] = [("Num8", "@LEAN_FORWARD"), ("Num5", "@LEAN_BACK")];
+    let new = |key: &str| ["LShift", "LCtrl"].iter().any(|k| key.trim().eq_ignore_ascii_case(k));
+    let (mut section, mut at, mut leans) = (String::new(), None, [false; 2]);
+    for (n, line) in text.lines().enumerate() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if let Some(name) = line.strip_prefix('[') {
+            section = name.split([']', ':']).next().unwrap_or("").trim().to_ascii_lowercase();
+            if section == "motorbike" {
+                at = Some(n + 1);
+            }
+            continue;
+        }
+        let Some((its, what)) = line.split_once('=') else { continue };
+        let theirs = match section.as_str() {
+            "motorbike" => true,
+            "vehicle" | "common" => new(its),
+            // (A setting that is a key.)
+            "options" => new(what),
+            // The game takes these at the wheel whatever the sections say. The usual one there is the bicycle's.
+            "native" => new(its) && what.split_whitespace().any(|w| w.starts_with("VEH_") && w != "VEH_PUSHBIKE_SPRINT_ALT"),
+            _ => false,
+        };
+        if theirs {
+            return None;
+        }
+        for (leans, (key, group)) in leans.iter_mut().zip(WAS) {
+            *leans |= section == "vehicle" && named(line, key).is_some_and(|what| what.eq_ignore_ascii_case(group));
+        }
+    }
+    let at = at.filter(|_| leans == [true; 2])?;
+    let mut lines: Vec<&str> = text.lines().collect();
+    let usual = USUAL.lines().skip_while(|line| !line.starts_with("[motorbike")).skip(1);
+    lines.splice(at..at, usual.take_while(|line| !line.trim().is_empty()));
+    let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    Some(lines.join(end) + end)
 }
 
 /// A file in which a line presses one of the keys no keyboard has (F13 to F24), which are there for the game's own actions, while `[native]` does not say
@@ -842,6 +887,38 @@ mod tests {
         assert_eq!(leaning("[vehicle]\nNum8 = pad:LS_UP\n"), None);
         let new = leaning(&format!("{groups}[motorbike : vehicle]\nnum8 = PAD:LS_UP\n")).unwrap();
         assert!(new.ends_with("[motorbike : vehicle]\nNum8 = @LEAN_FORWARD\n"), "{new}");
+    }
+
+    #[test]
+    fn a_file_from_before_leans_on_a_motorbike_without_a_numpad() {
+        let own = with(USUAL, "sensitivity", "2.50");
+        let at_hand: String = own.lines().skip_while(|l| !l.starts_with("[motorbike")).skip(1).take_while(|l| !l.is_empty()).map(|l| format!("{l}\n")).collect();
+        assert!(at_hand.ends_with("LShift = @LEAN_FORWARD\nLCtrl = @LEAN_BACK\n"), "{at_hand}");
+        let before = own.replace(&at_hand, "");
+        assert_eq!(riding(&before.replace('\n', "\r\n")), Some(own.replace('\n', "\r\n")));
+        // Once, and not in the usual one.
+        assert_eq!((riding(&own), riding(USUAL)), (None, None));
+        // Not where the player has something of their own on these keys, there or on the numpad.
+        let changes = [
+            ("[motorbike : vehicle]\n", "[motorbike : vehicle]\nLShift =\n"),
+            ("[motorbike : vehicle]\n", "[motorbike : vehicle]\nQ = @LEAN_FORWARD\n"),
+            ("\n[vehicle]\n", "\n[vehicle]\nlctrl = PHONE\n"),
+            ("\n[common]\n", "\n[common]\nLShift = PHONE\n"),
+            ("LShift = SPRINT ", "LShift = VEH_CAR_BOOST SPRINT "),
+            ("pressure_key = LAlt\n", "pressure_key = LCtrl\n"),
+            ("Num8 = @LEAN_FORWARD\n", "Num8 = PHONE\n"),
+            ("Num5 = @LEAN_BACK\n", ""),
+        ];
+        for (was, theirs) in changes {
+            let theirs = before.replacen(was, theirs, 1);
+            assert!(theirs != before && riding(&theirs).is_none(), "{was}");
+        }
+        // The two keys may be anything elsewhere.
+        assert!(riding(&before.replacen("\n[foot]\n", "\n[foot]\nLShift = PHONE\n", 1)).is_some());
+        // One from before the lean had its own actions, all in one go.
+        let older = before.replace("Num8 = @LEAN_FORWARD", "Num8 = pad:LS_UP").replace("Num5 = @LEAN_BACK", "Num5 = pad:LS_DOWN");
+        assert_eq!(riding(&older), None);
+        assert_eq!(leaning(&older).and_then(|text| riding(&text)), Some(own));
     }
 
     #[test]

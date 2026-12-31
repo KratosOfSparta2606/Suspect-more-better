@@ -1052,7 +1052,7 @@ impl Shader {
                 .filter(|(_, o)| super::bitcode::strict_kind(u32::from(o.kind)))
                 .map(|(id, _)| id as u32);
             self.m.set_strict_outputs(strict.collect());
-            if !super::lean() && super::class_cone() {
+            if !super::cleans() && super::class_cone() {
                 self.m.relax_products();
             }
         }
@@ -1065,11 +1065,15 @@ impl Shader {
             let wave32 = self.threads.is_some() && self.mesh.is_none() && self.wave_size == Some(32);
             self.m.set_no_helper_lanes(!self.pixel);
             self.m.optimise_for(passes, wave32, super::host_amd());
-            if super::lean() {
-                self.m.optimise_lean(u32::MAX, self.threads.is_some() && self.mesh.is_none());
+            let compute = self.threads.is_some() && self.mesh.is_none();
+            if super::cleans() {
+                // (Where NaNs and infinities are to be minded, its float part stays out, which takes some of them for impossible.)
+                self.m.set_fast_fp(super::fast_fp() && !super::radeon_tries(super::TRY_NUMBERS));
+                self.m.optimise_lean(u32::MAX, compute);
+                self.m.set_fast_fp(super::fast_fp());
                 self.m.lean_divide();
             }
-            if super::lean() && passes & super::bitcode::opt::NARROW != 0 {
+            if super::cleans() && passes & super::bitcode::opt::NARROW != 0 {
                 self.m.drop_idle_wraps();
                 self.m.share_address_bounds();
                 self.m.lean_wraps_as_max();
@@ -1087,8 +1091,12 @@ impl Shader {
             {
                 self.flags |= flags::EARLY_DEPTH;
             }
+            // (The stage makes negations of its own, which `optimise_for` has seen none of.)
+            if super::cleans() && super::radeon().is_some() {
+                self.m.branch_plainly();
+            }
             // (Last: the clean-up knows such a read for one of a value all lanes have, and takes it out.)
-            if self.pixel && super::radeon().is_some() {
+            if (self.pixel || compute && super::one_view()) && super::radeon().is_some() {
                 self.m.views_of_the_first_lane(VIEW_LIMIT.load(std::sync::atomic::Ordering::Relaxed));
             }
             #[cfg(test)]

@@ -36,6 +36,9 @@ pub(crate) struct Ours {
     no_rays: Option<&'static [u8]>,
     /// Of one that counts in a buffer with a format, `code` and `no_rays` with typed atomics, for Intel's cards (`shaders/replace/heap_counts.hlsli`).
     typed: [Option<&'static [u8]>; 2],
+    /// Of one that looks behind a ray for the leaf it met, the same with one view open at a time in a wave, for RX 7000 cards that are asked to
+    /// (`emit::set_radeon_one_view`, `shaders/replace/one_view.hlsli`).
+    one_view: Option<&'static [u8]>,
 }
 
 /// Programs of which the ready pack has the plain translation, its views in the root signature, where our replacement opens each view through
@@ -135,6 +138,9 @@ fn declared(code: &[u8]) -> Result<Vec<(u32, u8)>, String> {
 impl Ours {
     /// Its code for this card.
     fn code(&self) -> &'static [u8] {
+        if let Some(code) = self.one_view.filter(|_| emit::one_view() && emit::host_ray_queries()) {
+            return code;
+        }
         let typed = self.typed.map(|form| form.filter(|_| emit::intel()));
         self.no_rays.filter(|_| !emit::host_ray_queries()).map(|code| typed[1].unwrap_or(code)).unwrap_or(typed[0].unwrap_or(self.code))
     }
@@ -334,6 +340,18 @@ pub(crate) fn code_of(hash: u64) -> &'static [u8] {
 #[cfg(test)]
 pub(crate) fn codes() -> Vec<(u64, &'static [u8])> {
     OURS.iter().map(|o| (o.hash, o.code())).collect()
+}
+
+/// Each of ours that has a form with one view open at a time: its hash, its usual code and that one.
+#[cfg(test)]
+pub(crate) fn one_view_forms() -> Vec<(u64, [&'static [u8]; 2])> {
+    OURS.iter().filter_map(|o| Some((o.hash, [o.code, o.one_view?]))).collect()
+}
+
+/// What a compiled program declares in the space of root views, in order.
+#[cfg(test)]
+pub(crate) fn binds(code: &[u8]) -> BTreeSet<(u32, u8)> {
+    declared(code).unwrap().into_iter().collect()
 }
 
 /// How many of ours trace, and whether each of them has a form that does not and binds nothing the other does not.

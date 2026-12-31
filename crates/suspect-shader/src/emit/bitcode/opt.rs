@@ -752,6 +752,13 @@ impl Module {
         }
     }
 
+    /// Every branch on the plain condition again, for AMD's driver ([`Self::optimise_for`]), behind passes that came after that.
+    pub(crate) fn branch_plainly(&mut self) {
+        if self.branch_on_plain_conditions() {
+            self.optimise_in(DEAD, false);
+        }
+    }
+
     /// A console program of 32 lanes takes the first lane that is there from the first word of a
     /// ballot alone. AMD's driver may run it with 64 (a pixel program cannot ask for a width): once
     /// the first 32 lanes are gone there is no such bit, the lane read is none, and what is drawn
@@ -4068,6 +4075,10 @@ mod tests {
             m.optimise_for(passes, false, amd);
             assert!(!matches!(m.blocks[head].term, Some(Term::CondBr(c, ..)) if c == cond), "{passes} {amd}");
         }
+        // One that came after those passes goes too.
+        let (mut m, cond, head, end) = build(1);
+        m.branch_plainly();
+        assert!(matches!(m.blocks[head].term, Some(Term::CondBr(c, t, f)) if (c, t, f) == (cond, end, head)));
     }
 
     #[test]

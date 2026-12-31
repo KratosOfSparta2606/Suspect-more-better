@@ -1,12 +1,14 @@
 //! The small panel, with what Darner's says (its `overlay/painted/`), in the one look: a pill of dark glass that the game shows through, a border
-//! of ice blue, the small S and the engine's name, then how many frames a second (and how many with generated ones, in ice blue), how long one
-//! takes and the slowest hundredth of the last minute's. A number that changes moves nothing: each has the room of its longest.
+//! of ice blue, the small S and the engine's name, then how many frames a second, how long one takes and the slowest hundredth of the last minute's. With
+//! generated pictures it has two lines: how many come to the screen, in ice blue, and under it all that is of the engine's own frames. A number
+//! that changes moves nothing: each has the room of its longest.
 use windows_sys::Win32::Graphics::Gdi::*;
 
 use super::super::f1::overlay::dfont::{self, Shapes, Texels};
 use super::super::page::Colour;
 use super::super::paint::Canvas;
 use super::draw::{theme, wide};
+use crate::panels::figures::Shown;
 use crate::panels::theme as look;
 
 /// It is laid out for a screen so many lines high.
@@ -14,6 +16,10 @@ const LINES: f32 = 941.0;
 /// How high it is there, and the room at its two ends.
 const HIGH: f32 = 34.0;
 const PAD: [f32; 2] = [12.0, 15.0];
+/// How much higher it is with a second line, how far that one is below the first, and how high the figures on it are.
+const MORE: f32 = 17.0;
+const DOWN: f32 = 18.0;
+const UNDER: f32 = 15.0;
 /// How high the S is, the engine's name, the figures, and what they are counted in.
 const SIGN: f32 = 15.0;
 const NAME: f32 = 14.5;
@@ -29,79 +35,84 @@ const ENGINE: &str = "Native";
 const USUAL: f32 = 0.72;
 const BORDER: f32 = look::part(look::GLASS_BORDER_COVERS);
 
-/// What it says.
+/// What it says, on one line or two.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Said {
-    words: Vec<(String, Kind)>,
+    lines: Vec<Vec<(String, Kind)>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
     Figure,
-    /// ... of the pictures a second with generated ones.
+    /// ... of the pictures a second that come to the screen, generated ones too.
     Shown,
     /// What the figure before it is counted in.
     Label,
     /// A label its figure follows.
     Before,
-    /// ... that of the generated pictures.
-    BeforeShown,
 }
 
 impl Said {
-    /// `frame`, `slow`: milliseconds; `shown`: pictures a second, if some are generated; `detail`: more than how fast it is.
-    pub(super) fn of(frame: Option<f32>, slow: Option<f32>, shown: Option<u32>, detail: bool) -> Said {
+    /// `frame`, `slow`: milliseconds; `shown`: pictures a second, if some are generated, and how many to a frame; `detail`: more than how fast it is.
+    pub(super) fn of(frame: Option<f32>, slow: Option<f32>, shown: Option<Shown>, detail: bool) -> Said {
         let rate = |ms: f32| format!("{:.0}", 1000.0 / ms.max(0.001));
-        let mut words = vec![(frame.map_or("-".into(), rate), Kind::Figure), ("FPS".into(), Kind::Label)];
-        if let Some(n) = shown {
-            words.extend([("FG".into(), Kind::BeforeShown), (n.to_string(), Kind::Shown)]);
-        }
+        let own = shown.map_or("FPS".into(), |shown| format!("FPS Native · FG x{}", shown.times));
+        let mut words = vec![(frame.map_or("-".into(), rate), Kind::Figure), (own, Kind::Label)];
         if let Some(ms) = frame.filter(|_| detail) {
             words.extend([(format!("{ms:.1}"), Kind::Figure), ("ms".into(), Kind::Label)]);
         }
         if let Some(ms) = slow.filter(|_| detail) {
             words.extend([("1%".into(), Kind::Before), (rate(ms), Kind::Figure)]);
         }
-        Said { words }
+        let above = shown.map(|shown| vec![(shown.said(), Kind::Shown), ("FPS".into(), Kind::Label)]);
+        Said { lines: above.into_iter().chain([words]).collect() }
     }
 
     /// Its size and texels for a picture so many lines high, `scale` times as large as usual. The shade: how strong it is, and its colours at the
     /// corners (top left, top right, bottom left, bottom right).
     pub(super) fn paint(&self, pen: &mut Pen, height: u32, scale: f32, strength: f32, colours: &[Colour; 4]) -> ([u32; 2], Vec<u32>) {
         let (k, strength) = ((height as f32 / LINES).max(0.5) * scale, strength.clamp(0.0, 1.0));
-        let high = (HIGH * k).ceil() as u32;
-        // Every text stands on one line, the figures' middle on the pill's.
-        let line = (high as f32 / 2.0 + FIGURE * k * 0.3635).round() as i32;
+        let (first, two) = ((HIGH * k).ceil(), self.lines.len() > 1);
+        let high = first as u32 + if two { (MORE * k).round() as u32 } else { 0 };
+        // Every text of a line stands on it, the first one's figures with their middle on the pill's (or on that of a pill with one line).
+        let line = (first / 2.0 + FIGURE * k * 0.3635).round() as i32;
         let mut drawn = Vec::new();
         let sign = pen.sign(SIGN * k);
         let mut x = PAD[0] * k;
         drawn.push(([x.round() as i32, ((high as f32 - SIGN * k) / 2.0).round() as i32], sign, theme::TEXT_MAIN, NAME));
         x += dfont::signature_width(SIGN * k) + 7.0 * k;
-        let name = pen.write(ENGINE, NAME * k, false, "");
-        let named = name.wide;
-        drawn.push(([x.round() as i32 - name.left, line - name.line], name, theme::TEXT_SECOND, NAME));
-        x += named + 10.0 * k;
+        // (Beside how many come to the screen it would be read as what those are, and they are not.)
+        if !two {
+            let name = pen.write(ENGINE, NAME * k, false, "");
+            let named = name.wide;
+            drawn.push(([x.round() as i32 - name.left, line - name.line], name, theme::TEXT_SECOND, NAME));
+            x += named + 10.0 * k;
+        }
         // (A thin rule between who says it and what is said.)
         let rule = x.round() as u32;
-        x += 1.0 + 7.0 * k - BETWEEN * k;
-        let mut before = None;
-        for (text, kind) in &self.words {
-            let figure = matches!(kind, Kind::Figure | Kind::Shown);
-            // (A figure and what it is counted in stand together, whichever comes first.)
-            let within = matches!((before, kind), (Some(Kind::Figure | Kind::Shown), Kind::Label) | (Some(Kind::Before | Kind::BeforeShown), _));
-            x += if within { WITHIN } else { BETWEEN } * k;
-            before = Some(*kind);
-            let colour = match kind {
-                Kind::Figure => theme::TEXT_MAIN,
-                Kind::Shown | Kind::BeforeShown => theme::ACCENT,
-                Kind::Label | Kind::Before => theme::TEXT_SECOND,
-            };
-            // (The room of the longest a figure usually is: three figures, or two and a tenth.)
-            let (size, room) = if figure { (FIGURE, if text.contains('.') { "00.0" } else { "000" }) } else { (LABEL, "") };
-            let mask = pen.write(text, size * k, figure, room);
-            let wide = mask.wide;
-            drawn.push(([x.round() as i32 - mask.left, line - mask.line], mask, colour, size));
-            x += wide;
+        let begins = x + 1.0 + 7.0 * k - BETWEEN * k;
+        for (i, words) in self.lines.iter().enumerate() {
+            let (mut at, line, high) = (begins, line + (i as f32 * DOWN * k).round() as i32, if i == 0 { FIGURE } else { UNDER });
+            let mut before = None;
+            for (text, kind) in words {
+                let figure = matches!(kind, Kind::Figure | Kind::Shown);
+                // (A figure and what it is counted in stand together, whichever comes first.)
+                let within = matches!((before, kind), (Some(Kind::Figure | Kind::Shown), Kind::Label) | (Some(Kind::Before), _));
+                at += if within { WITHIN } else { BETWEEN } * k;
+                before = Some(*kind);
+                let colour = match kind {
+                    Kind::Figure => theme::TEXT_MAIN,
+                    Kind::Shown => theme::ACCENT,
+                    Kind::Label | Kind::Before => theme::TEXT_SECOND,
+                };
+                // (The room of the longest a figure usually is: three figures, or two and a tenth.)
+                let (size, room) = if figure { (high, if text.contains('.') { "00.0" } else { "000" }) } else { (LABEL, "") };
+                let mask = pen.write(text, size * k, figure, room);
+                let wide = mask.wide;
+                drawn.push(([at.round() as i32 - mask.left, line - mask.line], mask, colour, size));
+                at += wide;
+            }
+            x = x.max(at);
         }
         let size = [(x + PAD[1] * k).ceil() as u32, high];
         let mut laid = Laid { size, texels: vec![[0; 4]; (size[0] * size[1]) as usize] };
@@ -122,7 +133,7 @@ impl Said {
                 laid.put([at[0] + by[0], at[1] + by[1]], mask, colour, covers);
             }
         }
-        laid.glass(strength, colours);
+        laid.glass(strength, colours, first / 2.0);
         (size, laid.texels.iter().map(|&[r, g, b, a]| u32::from_be_bytes([a, r, g, b])).collect())
     }
 }
@@ -158,11 +169,11 @@ impl Laid {
         }
     }
 
-    /// Lays the glass under it all: a pill, filled with the shade in the colours of its corners, the border of ice blue along its edge and a
+    /// Lays the glass under it all: a pill (its corners as round as `round`: half its height, if it has one line), filled with the shade in the colours of its corners, the border of ice blue along its edge and a
     /// little light inside its top. Outside of the pill there is nothing.
-    fn glass(&mut self, strength: f32, colours: &[Colour; 4]) {
+    fn glass(&mut self, strength: f32, colours: &[Colour; 4], round: f32) {
         let [w, h] = self.size;
-        let (across, round) = (w as f32, h as f32 / 2.0);
+        let (across, down) = (w as f32, h as f32);
         let edge = (strength / USUAL).min(1.0);
         // What lies under a texel, by so much: it shows where the texel does not cover yet.
         let under = |texel: &mut [u8; 4], colour: [f32; 3], covers: f32| {
@@ -175,9 +186,9 @@ impl Laid {
         let (line, light) = (look::rgb(look::GLASS_BORDER).map(f32::from), look::rgb(look::GLASS_BORDER_LIGHT).map(f32::from));
         for (i, texel) in self.texels.iter_mut().enumerate() {
             let [x, y] = [(i as u32 % w) as f32 + 0.5, (i as u32 / w) as f32 + 0.5];
-            // How far outside of the pill the texel is: its ends are half circles.
-            let beyond = (x - across / 2.0).abs() - (across / 2.0 - round);
-            let outside = if beyond <= 0.0 { (y - round).abs() - round } else { (beyond * beyond + (y - round) * (y - round)).sqrt() - round };
+            // How far outside of the pill the texel is: its corners are quarters of a circle.
+            let (beyond, over) = ((x - across / 2.0).abs() - (across / 2.0 - round), (y - down / 2.0).abs() - (down / 2.0 - round));
+            let outside = if beyond > 0.0 && over > 0.0 { beyond.hypot(over) } else { beyond.max(over) } - round;
             let inside = (0.5 - outside).clamp(0.0, 1.0);
             if inside <= 0.0 {
                 *texel = [0; 4];
@@ -316,9 +327,10 @@ mod tests {
 
     #[test]
     fn it_says_what_is_known() {
-        let words = |said: Said| said.words.into_iter().map(|w| w.0).collect::<Vec<_>>().join(" ");
+        let words = |said: Said| said.lines.into_iter().map(|line| line.into_iter().map(|w| w.0).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join(" / ");
         assert_eq!(words(Said::of(Some(16.7), Some(20.0), None, true)), "60 FPS 16.7 ms 1% 50");
-        assert_eq!(words(Said::of(Some(16.7), None, Some(118), true)), "60 FPS FG 118 16.7 ms");
+        assert_eq!(words(Said::of(Some(31.25), Some(35.7), Some(Shown::counted(64, 2)), true)), "64 FPS / 32 FPS Native · FG x2 31.2 ms 1% 28");
+        assert_eq!(words(Said::of(Some(31.25), None, Some(Shown::counted(95, 3)), false)), "95 FPS / 32 FPS Native · FG x3");
         assert_eq!(words(Said::of(Some(16.7), Some(20.0), None, false)), "60 FPS");
         assert_eq!(words(Said::of(None, None, None, true)), "- FPS");
     }
@@ -351,11 +363,11 @@ mod tests {
         let mut size = |frame: f32, slow: f32, shown| Said::of(Some(frame), Some(slow), shown, true).paint(&mut pen, 1080, 1.0, 0.45, &[[0; 3]; 4]).0;
         // (111 a second and 9.0 ms each, 71 and 14.1: other figures, and as many or fewer of them.)
         assert_eq!(size(9.0, 9.9, None), size(14.1, 25.0, None));
-        assert_eq!(size(9.0, 9.9, Some(222)), size(14.1, 25.0, Some(71)));
-        assert!(size(9.0, 9.9, Some(222))[0] > size(9.0, 9.9, None)[0]);
+        assert_eq!(size(9.0, 9.9, Some(Shown::counted(222, 2))), size(14.1, 25.0, Some(Shown::counted(71, 2))));
+        assert!(size(9.0, 9.9, Some(Shown::counted(222, 2)))[1] > size(9.0, 9.9, None)[1]);
         // What is generated is told from what the engine draws by its colour.
         let accent = 0xff00_0000 | u32::from_be_bytes([0, theme::ACCENT[0], theme::ACCENT[1], theme::ACCENT[2]]);
         let mut count = |shown| Said::of(Some(16.7), None, shown, true).paint(&mut pen, 1080, 1.0, 0.45, &[[0; 3]; 4]).1.iter().filter(|&&t| t == accent).count();
-        assert!(count(Some(118)) > 50 && count(None) == 0, "{} {}", count(Some(118)), count(None));
+        assert!(count(Some(Shown::counted(118, 2))) > 50 && count(None) == 0, "{} {}", count(Some(Shown::counted(118, 2))), count(None));
     }
 }

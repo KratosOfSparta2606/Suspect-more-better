@@ -418,6 +418,27 @@ fn reflections_promise_no_share_of_rays_and_ray_reconstruction_says_whom_it_cost
 }
 
 #[test]
+fn the_row_of_dlss_s_model_says_in_every_language_which_cards_get_k() {
+    let told = i18n::in_every("look.start.dlss_preset.about.native").filter(|text| ["RTX 20", "30", "40", "K", "M"].iter().all(|word| text.contains(word)) && !text.contains("50"));
+    assert_eq!(told.count(), i18n::languages().count());
+    assert!(extra::words("dlss_preset", "about").contains("RTX 20"));
+}
+
+#[test]
+fn the_helps_say_in_every_language_what_happens_here() {
+    let all = i18n::languages().count();
+    let told = |key: &str, words: &[&str]| i18n::in_every(key).filter(|text| words.iter().all(|word| text.contains(word))).count();
+    assert_eq!(told("setting.sync_interval.about", &["NVIDIA", "2x", "60", "30"]), all);
+    // (Streamline waits for one refresh whatever the row says, `render/screen.rs`, `interval`; "Allow tearing" is read once, at the start.)
+    let row = SETTINGS.iter().find(|def| def.key == "sync_interval").unwrap();
+    assert!(row.about.contains("waits for just one") && told("setting.sync_interval.about", &[row.about]) == 1);
+    assert_eq!(told("look.fg_state.vsync", &["turn Allow tearing on (applies at the next start)"]), 1);
+    assert_eq!(told("setting.first_person.about", &["F7", "PlayStation", "Create"]), all);
+    // (`render/limit.rs` takes nothing off by itself.)
+    assert_eq!(told("look.start.card_budget.about", &["512"]), 0);
+}
+
+#[test]
 fn the_frame_generator_by_itself_is_named() {
     i18n::initialize(Some("en"));
     let opt = |key| Opt { def: SETTINGS.iter().find(|def| def.key == key).unwrap(), wanted: None, running: None, title: None, env: None, ready: true };

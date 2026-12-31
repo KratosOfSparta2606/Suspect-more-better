@@ -76,8 +76,9 @@ pub(crate) fn ask(which: Option<u32>) {
     ASKED.store(which.unwrap_or(NOTHING), Relaxed);
 }
 
+/// (Not less than a third: no less is drawn ([`drawn`]), and the log and how fine textures are go by this number.)
 pub(crate) fn ask_part(part: Option<f64>) {
-    ASKED_PART.store(part.map_or(NOTHING, |part| (part.clamp(0.2, 1.0) as f32).to_bits()), Relaxed);
+    ASKED_PART.store(part.map_or(NOTHING, |part| (part.clamp(1.0 / 3.0, 1.0) as f32).to_bits()), Relaxed);
 }
 
 /// Whether the player wants one of ours, as far as is known before there is a card: whether it is to be had shows later.
@@ -186,7 +187,7 @@ pub(super) fn is_own() -> bool {
 /// Which one in the place of the engine's own it has, and the size it draws in for a picture so large (none: its own, or nobody has asked yet).
 pub(super) fn draws_for([width, height]: [u32; 2]) -> Option<(&'static str, [u32; 2])> {
     let Choice { who, part } = (*held(&TAKEN)).filter(|taken| taken.who != Who::Own)?;
-    Some((who.name(), [width, height].map(|n| drawn(n as i32, f32::from_bits(part)) as u32)))
+    Some((who.name(), [width, height].map(|n| drawn(n, f32::from_bits(part)))))
 }
 
 /// How long a wish stands before a reset is asked for: the card holds all the old targets until it is through with them, and somebody who goes
@@ -251,12 +252,20 @@ extern "system" fn pick() -> u32 {
     told(picked, able, who() != Who::Own)
 }
 
-/// The engine draws in multiples of 8 this way.
-const GRID: i32 = 8;
+/// What is drawn for DLSS and FSR is so many pixels times a whole number each way. On the consoles it always is (2560x1440, 1280x720), so nobody there ever saw
+/// what the engine's passes make of a rest at the right and lower edge. A PC's sizes had one, 1704x960 for instance, and players told of small blocks of
+/// another light on skin beside clothes. (That those come of the rest is what they say of it; we have not followed it through the passes.)
+pub(crate) const TILE: u32 = 16;
 
-fn drawn(output: i32, part: f32) -> i32 {
-    let steps = (f64::from(output) * f64::from(part) / f64::from(GRID) + 0.5).floor() as i32;
-    steps.min(output / GRID).max(1) * GRID
+/// How wide or high the engine draws where the output is `output` and `part` of it was chosen: the whole tiles nearest to that, no more than the output has and
+/// no less than a third of it, for DLSS and FSR make three times as much each way at the most. All of the output is left as it is, with a rest if it has one.
+pub(crate) fn drawn(output: u32, part: f32) -> u32 {
+    if part >= 1.0 {
+        return output;
+    }
+    let tiles = (output as f32 * part / TILE as f32).round() as u32;
+    let least = output.div_ceil(3 * TILE).max(1);
+    tiles.clamp(least, (output / TILE).max(1)) * TILE
 }
 
 extern "system" fn size(fsr: usize, width: *mut i32, height: *mut i32, of_width: i32, of_height: i32) -> i32 {
@@ -268,7 +277,7 @@ extern "system" fn size(fsr: usize, width: *mut i32, height: *mut i32, of_width:
         return said;
     }
     let part = f32::from_bits(part);
-    let (w, h) = (drawn(of_width, part), drawn(of_height, part));
+    let [w, h] = [of_width, of_height].map(|of| drawn(of.max(0) as u32, part) as i32);
     // SAFETY: the two answers the engine's function has just written.
     unsafe {
         width.write(w);
@@ -399,10 +408,24 @@ mod tests {
     }
 
     #[test]
-    fn sizes_are_in_steps_of_eight_and_never_more_than_the_output() {
-        assert_eq!((drawn(2560, 1.0), drawn(1440, 1.0)), (2560, 1440));
-        assert_eq!((drawn(2560, 2.0 / 3.0), drawn(1440, 2.0 / 3.0)), (1704, 960));
-        assert_eq!((drawn(1080, 1.0), drawn(4, 0.5)), (1080, 8));
+    fn upscalers_get_whole_tiles_and_never_more_than_three_times_to_make() {
+        let mode = suspect_game::settings::SETTINGS.iter().find(|s| s.key == "upscaler_mode").unwrap();
+        // An output in the menu's modes, in its order.
+        let modes = |width: u32, height: u32| -> Vec<[u32; 2]> { mode.choices.iter().map(|c| [width, height].map(|n| drawn(n, c.value as f32))).collect() };
+        // (The third of each is two thirds: of 3840x2160 and 1920x1080 what the consoles draw.)
+        assert_eq!(modes(3840, 2160), [[3840, 2160], [2960, 1664], [2560, 1440], [2224, 1248], [1920, 1088], [1280, 720]]);
+        assert_eq!(modes(1920, 1080), [[1920, 1080], [1472, 832], [1280, 720], [1120, 624], [960, 544], [640, 368]]);
+        assert_eq!(modes(2560, 1440), [[2560, 1440], [1968, 1104], [1712, 960], [1488, 832], [1280, 720], [864, 480]]);
+        // Whatever the output, and whatever is asked for.
+        for output in TILE..=7680 {
+            for part in (0..100).map(|percent| percent as f32 / 100.0) {
+                let n = drawn(output, part);
+                assert!(n.is_multiple_of(TILE) && n <= output && n * 3 >= output, "{n} of {output} at {part}");
+            }
+            assert_eq!(drawn(output, 1.0), output);
+        }
+        // (No picture of nothing, however small the output.)
+        assert_eq!([0, 4].map(|output| drawn(output, 0.5)), [TILE; 2]);
     }
 
     #[test]

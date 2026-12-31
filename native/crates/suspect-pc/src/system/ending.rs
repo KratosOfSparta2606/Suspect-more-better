@@ -177,6 +177,7 @@ fn end_then(why: &str, then: impl FnOnce() + Send + 'static) {
     }
     tracing::info!("the game ends: {why}");
     crate::render::streamline::ended_in_good_order();
+    crate::render::ended_in_good_order();
     // (Not on the thread that asks: the engine may wait for that one while it puts itself aside.)
     let end = move || {
         let routines = lock(&ROUTINES).clone();
@@ -202,6 +203,7 @@ fn end_then(why: &str, then: impl FnOnce() + Send + 'static) {
 /// What the end of the game does before the process is gone, for whoever ends the process himself.
 pub(crate) fn put_away() {
     crate::render::streamline::ended_in_good_order();
+    crate::render::ended_in_good_order();
     last_things();
     suspect_core::logging::written();
 }
@@ -233,6 +235,7 @@ pub(crate) fn gone(code: u32) -> ! {
 /// The game ends itself.
 extern "system" fn leave(code: i32) -> ! {
     tracing::info!("the game ends itself ({code}), asked at {}", from());
+    crate::render::ended_in_good_order();
     last_things();
     gone(code as u32)
 }

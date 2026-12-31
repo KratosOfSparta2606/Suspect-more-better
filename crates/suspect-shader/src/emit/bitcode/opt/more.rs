@@ -222,9 +222,9 @@ impl Module {
         (s, room)
     }
 
-    /// Every place of a pixel program in a heap that all its lanes have together, and that is not fixed in the code, is read from the first of them,
+    /// Every place of a program in a heap that all its lanes have together, and that is not fixed in the code, is read from the first of them,
     /// and bounded after that: a view's by `last_view` (nought: not at all), a sampler's by the last a heap can have. AMD's driver can else open a
-    /// place far outside the heap, and the card is lost (`emit::set_radeon`).
+    /// place far outside the heap, and the card is lost (`emit::set_radeon`). For pixel programs, and compute ones where asked (`emit::one_view`).
     ///
     /// A place of 16 bits is cut to them again behind the first lane's read: on an RX 9070 XT it came back with other bits above them, so that all
     /// that was read of the view was nought (weapons with a painted pattern were gray in the shops' pictures).

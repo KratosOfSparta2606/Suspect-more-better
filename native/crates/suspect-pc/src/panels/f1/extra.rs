@@ -868,6 +868,8 @@ pub(super) const STARTS: &[Start] = &[
     Start { key: "water_filter", store: Store::Menu, values: OFF_ON, first: Some("SUSPECT_NATIVE_WATER_FILTER") },
     // Hair of finer strands with DLSS (`crate::render::hair`): on by default, at once.
     Start { key: "fine_hair", store: Store::Menu, values: ON_OFF, first: Some("SUSPECT_NATIVE_PC_RENDER_HAIR") },
+    // Points that flash in reflections brought down for DLSS (`crate::render::calm`): off by default, at once.
+    Start { key: "calm_reflections", store: Store::Menu, values: OFF_ON, first: Some("SUSPECT_NATIVE_CALM_REFLECTIONS") },
     Start {
         key: "weather",
         store: Store::Menu,

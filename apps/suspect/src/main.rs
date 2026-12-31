@@ -113,6 +113,11 @@ enum Command {
         /// it, the one chosen in the settings menu, else Series X.
         #[arg(long, value_enum)]
         console: Option<Console>,
+        /// Make everything a start makes before play (the game's files, the pipelines this graphics card
+        /// needs) and end without starting the game. No window: how far it is goes to stdout, and the last
+        /// line says what came of it (`prepared <all|first|part> <looked at> <left>`).
+        #[arg(long)]
+        prepare: bool,
         // (What earlier versions took, for the shortcuts that still give it.)
         #[arg(long, hide = true)]
         unimplemented: Option<String>,
@@ -299,6 +304,8 @@ fn starts_bare(given: &[std::ffi::OsString]) -> bool {
 struct Played {
     game: PathBuf,
     console: Option<Console>,
+    /// Everything before play, and no game.
+    prepare: bool,
     /// What it says that this version has no use for: what earlier ones took for the console's program.
     unknown: Vec<&'static str>,
 }
@@ -306,7 +313,7 @@ struct Played {
 impl Command {
     /// The game this command plays (`run <game>`, what a double click becomes, and what shortcuts and scripts give).
     fn plays(&self) -> Option<Played> {
-        let Command::Run { exe, console, unimplemented, strict, stream_budget, card_budget, title_args, execute: _ } = self else { return None };
+        let Command::Run { exe, console, prepare, unimplemented, strict, stream_budget, card_budget, title_args, execute: _ } = self else { return None };
         let given = [
             (unimplemented.is_some(), "--unimplemented"),
             (*strict, "--strict"),
@@ -314,7 +321,7 @@ impl Command {
             (card_budget.is_some(), "--card-budget"),
             (!title_args.is_empty(), "arguments for the game"),
         ];
-        Some(Played { game: exe.clone(), console: *console, unknown: given.into_iter().filter_map(|(given, name)| given.then_some(name)).collect() })
+        Some(Played { game: exe.clone(), console: *console, prepare: *prepare, unknown: given.into_iter().filter_map(|(given, name)| given.then_some(name)).collect() })
     }
 }
 
@@ -328,6 +335,10 @@ fn start(args: Vec<std::ffi::OsString>) -> Result<()> {
     let folder_lines = if asks_help { Vec::new() } else { unsafe { suspect_core::folders::apply() } };
     let cli = Cli::parse_from(args);
     let played = cli.command.plays();
+    if played.as_ref().is_some_and(|played| played.prepare) {
+        // SAFETY: no other thread yet. (Its window is a start's: it has "Play now".)
+        unsafe { std::env::set_var("SUSPECT_NATIVE_PRELOAD_WINDOW", "0") };
+    }
     // A game run's console output also goes to logs\suspect-play-*.log (SAFETY: no other thread yet).
     let play_log = played.is_some().then(|| unsafe { play_log::start() });
     if let Some(lang) = &cli.lang {
@@ -400,11 +411,12 @@ fn play(played: &Played, log: Option<&std::path::Path>) -> Result<()> {
         if let Err(error) = embedded_dlss::install() {
             eprintln!("Embedded NVIDIA runtime setup failed: {error}");
         }
-        native::start(&played.game, played.console, log)
+        native::start(&played.game, played.console, played.prepare, log)
     };
     #[cfg(not(windows))]
     let came: Result<()> = Err(anyhow::anyhow!("the game is a Windows program: start suspect-native.exe through Wine or Proton"));
-    came.map_err(|why| NotStarted(not_started(&format!("{why:#}"), log)).into())
+    // (Nobody waited for a game: whoever asked for a preparation gets the reason, and no window that stays open.)
+    came.map_err(|why| if played.prepare { why } else { NotStarted(not_started(&format!("{why:#}"), log)).into() })
 }
 
 /// The game did not start: what the player is told, in a window that stays until it is read, however the start was asked for.
@@ -465,6 +477,9 @@ fn run_options(played: &Played) -> String {
         Some(console) => format!("--console {}", console.name()),
         None => "no --console (the settings menu's choice, else Series X)".to_owned(),
     }];
+    if played.prepare {
+        options.push("--prepare (no game is started)".to_owned());
+    }
     if !played.unknown.is_empty() {
         options.push(format!("(no use for {} any more)", played.unknown.join(", ")));
     }
@@ -474,7 +489,7 @@ fn run_options(played: &Played) -> String {
 #[cfg(test)]
 #[test]
 fn run_options_are_said_without_the_titles_path() {
-    let of = |console, unknown| run_options(&Played { game: "game.exe".into(), console, unknown });
+    let of = |console, unknown| run_options(&Played { game: "game.exe".into(), console, prepare: false, unknown });
     assert_eq!(of(Some(Console::SeriesS), vec![]), "--console series-s");
     assert_eq!(of(None, vec!["--strict", "--card-budget"]), "no --console (the settings menu's choice, else Series X) (no use for --strict, --card-budget any more)");
 }
@@ -509,7 +524,7 @@ fn show_config() -> Result<()> {
 #[test]
 fn a_shortcut_with_the_game_s_path_plays_as_a_double_click_does() {
     let of = |a: &[&str]| Cli::try_parse_from(a).ok()?.command.plays();
-    let on = |console, unknown| Some(Played { game: r"D:\Games\game.exe".into(), console, unknown });
+    let on = |console, unknown| Some(Played { game: r"D:\Games\game.exe".into(), console, prepare: false, unknown });
     // (What `bare_start::play_args` makes of a double click, too.)
     assert_eq!(of(&["suspect", "run", r"D:\Games\game.exe", "--execute"]), on(None, vec![]));
     assert_eq!(of(&["suspect", "run", "--execute", r"D:\Games\game.exe"]), on(None, vec![]));
@@ -522,6 +537,10 @@ fn a_shortcut_with_the_game_s_path_plays_as_a_double_click_does() {
     assert_eq!(of(&["suspect", "run", r"D:\Games\game.exe", "--execute", "--strict", "--unimplemented", "zero"]), on(None, vec!["--unimplemented", "--strict"]));
     assert_eq!(of(&["suspect", "run", r"D:\Games\game.exe", "--stream-budget", "9", "--card-budget", "6144"]), on(None, vec!["--stream-budget", "--card-budget"]));
     assert_eq!(of(&["suspect", "run", r"D:\Games\game.exe", "--execute", "--", "-x"]), on(None, vec!["arguments for the game"]));
+    // What the launcher's button gives: the same work, and no game behind it.
+    let prepares = |console| Some(Played { prepare: true, ..on(console, vec![]).unwrap() });
+    assert_eq!(of(&["suspect", "run", r"D:\Games\game.exe", "--console", "series-x", "--prepare"]), prepares(Some(Console::SeriesX)));
+    assert_eq!(of(&["suspect", "run", r"D:\Games\game.exe", "--prepare"]), prepares(None));
     // These do not play.
     assert_eq!(of(&["suspect", "clear-shaders", "game.exe"]), None);
     assert_eq!(of(&["suspect", "run", "--execute", "--help"]), None);

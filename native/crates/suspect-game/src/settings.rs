@@ -59,7 +59,8 @@ pub enum Target {
     Sharpener,
     /// DLSS Ray Reconstruction: 0 off, 1 on.
     RayReconstruction,
-    /// DLSS's model, as NGX's number for it (11 K, 13 M); not chosen: M, and K at the full size.
+    /// DLSS's model, as NGX's number for it (11 K, 13 M); not chosen: M, and K at the full size, on some
+    /// cards in quality and balanced too.
     DlssPreset,
     /// Ray Reconstruction's (4 D, 5 E); not chosen: the library's own choice.
     RrPreset,
@@ -189,7 +190,7 @@ impl Target {
             Target::HudPlacement => Some("centered"),
             Target::HudScale => Some("100%"),
             Target::RayReconstruction | Target::Fsr4Int8 => Some("off"),
-            Target::DlssPreset => Some("m; k at native, and in quality and balanced on an RTX 20 or 30"),
+            Target::DlssPreset => Some("m; k at native, and in quality and balanced on an RTX 20, 30 or 40"),
             Target::RrPreset => Some("auto"),
             Target::RrRaw => Some("off"),
             Target::NeuralRendering => Some("off"),
@@ -878,7 +879,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "dlss_preset",
         page: Page::Picture,
         label: "DLSS model",
-        about: "The model DLSS works with. Default: M, and K at native size, where M costs more of the card's time; on an RTX 20 or 30 K in Quality and Balanced too.",
+        about: "The model DLSS works with. Default: M, and K at native size, where M costs more of the card's time; on an RTX 20, 30 or 40 K in Quality and Balanced too.",
         target: Target::DlssPreset,
         choices: &[c("k", 11.0), c("j", 10.0), c("m", 13.0), c("l", 12.0)],
         when: When::Now,

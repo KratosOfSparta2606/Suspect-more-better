@@ -78,14 +78,26 @@ fn texel(of: &[u16], x: u32, y: u32) -> [u16; 4] {
     of[4 * (y * SIZE[0] + x) as usize..][..4].try_into().unwrap()
 }
 
-/// Off by itself: nobody asks for it in the tests, so nothing is made.
+/// Off by itself, and off again after the menu had it on: nothing is made. On again after it failed, it is tried again; the log has that it works from
+/// a picture, not from the row. (One test for all, or the one would find it on by the other.)
 #[test]
-fn off_nothing_is_made() {
+fn the_menu_turns_it_on_and_off_and_off_nothing_is_made() {
+    assert!(!ON.load(Relaxed) && crate::rows::set("calm_reflections", "1") && ON.load(Relaxed));
+    assert!(crate::rows::set("calm_reflections", "0") && !ON.load(Relaxed));
+    *KEPT.lock().unwrap() = Some(Kept { broken: true, said: true, ..Default::default() });
+    assert!(crate::rows::set("calm_reflections", "1"));
+    assert!(KEPT.lock().unwrap().take().is_some_and(|kept| !kept.broken && !kept.said));
+    assert!(crate::rows::set("calm_reflections", "0"));
     let Some(looks) = Looks::new(0.0) else { return };
-    let of = Picture { colour: (&looks.vectors, COLOUR), depth: &looks.depth, vectors: &looks.vectors, render: SIZE, scale: [1.0; 2], inverted: true, reset: false, exposure: 1.0 };
+    let colour = texture(&looks.gpu.device, SIZE, COLOUR).unwrap();
+    let of = Picture { colour: (&colour, COLOUR), depth: &looks.depth, vectors: &looks.vectors, render: SIZE, scale: [1.0; 2], inverted: true, reset: false, exposure: 1.0 };
     looks.gpu.run(|list| assert!(record(&looks.gpu.device, list, &of).is_none()));
     frame();
     assert!(KEPT.lock().unwrap().is_none());
+    assert!(crate::rows::set("calm_reflections", "1"));
+    looks.gpu.run(|list| assert!(record(&looks.gpu.device, list, &of).is_some()));
+    assert!(crate::rows::set("calm_reflections", "0"));
+    assert!(KEPT.lock().unwrap().take().is_some_and(|kept| kept.said));
 }
 
 #[test]

@@ -443,6 +443,7 @@ impl State {
             intel.present_begins();
         }
         let done = chain.present(if through { streamline::on() } else { intels || self.generated.on() });
+        super::lead::held();
         reflex::present_end(marked);
         let by_intel = chain.intel.as_ref().map_or(0, xess::Proxy::present_ends);
         if intels && let Err(why) = &done {

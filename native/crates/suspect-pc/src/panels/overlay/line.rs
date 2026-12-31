@@ -6,55 +6,70 @@ use super::super::Pane;
 use super::super::f1::overlay::dfont::signature_width;
 use super::draw::{COVERS, Face, Sheet, layout_scale, s, scale_for, text_px, theme};
 use super::look;
+use crate::panels::figures::Shown;
 use crate::settings;
 
 /// As it was painted last: from which text, for which picture, in which corner.
 #[derive(Default)]
 pub(in super::super) struct Line {
-    before: Option<(String, [u32; 2], [bool; 2], Option<u32>, Arc<Pane>)>,
+    before: Option<(Words, [u32; 2], [bool; 2], Option<u32>, Arc<Pane>)>,
 }
 
-/// What it says, each number with its name before it. `frame`: milliseconds; `shown`: pictures a second, if some are generated.
-fn words(frame: f32, shown: Option<u32>) -> Vec<(String, String)> {
-    let text = suspect_core::i18n::text;
-    let mut words = vec![(text("hud.fps").to_string(), format!("{:.0}", 1000.0 / frame.max(0.001)))];
-    words.extend(shown.map(|n| (text("hud.frame_generation").to_string(), n.to_string())));
-    words
+/// What it says.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Words {
+    /// The engine's frames a second, behind their name.
+    Own(String, String),
+    /// The pictures a second that come to the screen, generated ones too, and under them the engine's own frames.
+    Shown(String, String),
 }
 
-/// ... as one line.
-fn said(frame: f32, shown: Option<u32>) -> String {
-    words(frame, shown).iter().map(|(name, number)| format!("{name} {number}")).collect::<Vec<_>>().join("  ")
+/// `frame`: milliseconds; `shown`: pictures a second, if some are generated, and how many to a frame.
+fn words(frame: f32, shown: Option<Shown>) -> Words {
+    match shown {
+        Some(shown) => Words::Shown(shown.said(), super::native(Some(frame), shown.times)),
+        None => Words::Own(suspect_core::i18n::text("hud.fps").to_string(), format!("{:.0}", 1000.0 / frame.max(0.001))),
+    }
 }
 
-pub(super) fn paint(words: &[(String, String)], pct: u32) -> Result<([u32; 2], Vec<u32>), String> {
+pub(super) fn paint(words: &Words, pct: u32) -> Result<([u32; 2], Vec<u32>), String> {
     let of = |base| s(base, layout_scale(pct));
-    let (room, high, pad, gap, sign) = (of(420), of(28), of(11), of(5), of(13) as f32);
-    let (name, number) = (Face::plain(text_px(12, pct)), Face::strong(text_px(14, pct)).figures());
+    let (room, first, pad, gap, sign) = (of(420), of(28), of(11), of(5) as i32, of(13) as f32);
+    let two = matches!(words, Words::Shown(..));
+    let high = first + if two { of(15) } else { 0 };
+    let (name, number) = (Face::plain(text_px(12, pct)), Face::strong(text_px(if two { 18 } else { 14 }, pct)).figures());
     let begins = pad + signature_width(sign).ceil() as u32 + of(7);
     // (It is drawn on a sheet with all the room, of which as much is taken as it needs. A number has the room of its longest, in cells as
     // wide as each other: the pill is as wide for 59 as for 144.)
     let mut c = Sheet::new([room, high], 0)?;
-    let rooms: Vec<i32> = words.iter().map(|(_, value)| c.width(value, number).max(c.width("000", number))).collect();
-    let wide: i32 = words.iter().zip(&rooms).map(|((label, _), room)| c.width(label, name) + gap as i32 + room).sum();
-    let wide = (begins + wide.max(0) as u32 + words.len().saturating_sub(1) as u32 * 3 * gap + pad + of(2)).min(room);
     c.signature([pad as f32, (high as f32 - sign) / 2.0], sign);
-    let (mut x, line) = (begins as i32, (high / 2) as i32 + number.middle());
-    for (i, ((label, value), room)) in words.iter().zip(rooms).enumerate() {
-        // What the engine draws is white; what is generated on top of that is ice blue.
-        let (quiet, loud) = if i == 0 { (theme::TEXT_SECOND, theme::TEXT_MAIN) } else { (theme::ACCENT, theme::ACCENT) };
-        x += c.text([x, line], label, name, quiet, false) + gap as i32 + room;
-        c.text([x, line], value, number, loud, true);
-        x += 3 * gap as i32;
-    }
-    Ok(([wide, high], c.texels_of(wide, COVERS, high as f32 / 2.0)))
+    let (x, line) = (begins as i32, (first / 2) as i32 + number.middle());
+    let wide = match words {
+        Words::Own(label, value) => {
+            let room = c.width(value, number).max(c.width("000", number));
+            let named = c.text([x, line], label, name, theme::TEXT_SECOND, false) + gap;
+            c.text([x + named + room, line], value, number, theme::TEXT_MAIN, true);
+            named + room
+        }
+        // What comes to the screen is ice blue, what of it the engine draws white.
+        Words::Shown(value, own) => {
+            let after = c.text([x, line], value, number, theme::ACCENT, false) + gap;
+            c.text([x + after, line], "FPS", name, theme::TEXT_SECOND, false);
+            let own_face = name.figures();
+            c.text([x, line + of(16) as i32], own, own_face, theme::TEXT_MAIN, false);
+            let longest = own.split_once(' ').map_or(own.clone(), |(_, of)| format!("000 {of}"));
+            c.width(&longest, own_face).max(c.width(own, own_face)).max(after + c.width("FPS", name))
+        }
+    };
+    let wide = (begins + wide.max(0) as u32 + pad + of(2)).min(room);
+    Ok(([wide, high], c.texels_of(wide, COVERS, first as f32 / 2.0)))
 }
 
 impl Line {
     /// The box for a picture of this size. None: there is no frame yet, or it cannot be painted.
-    pub(in super::super) fn pane(&mut self, frame: Option<f32>, shown: Option<u32>, picture: [u32; 2]) -> Option<Arc<Pane>> {
+    pub(in super::super) fn pane(&mut self, frame: Option<f32>, shown: Option<Shown>, picture: [u32; 2]) -> Option<Arc<Pane>> {
         let (frame, look) = (frame?, look::now());
-        let text = said(frame, shown);
+        let text = words(frame, shown);
         let corner = look.corner.unwrap_or([!settings::panel_left(), false]);
         if let Some((said, over, at, large, pane)) = &self.before
             && (said, over, at, large) == (&text, &picture, &corner, &look.percent)
@@ -62,7 +77,7 @@ impl Line {
             return Some(pane.clone());
         }
         let pct = look.percent.unwrap_or_else(|| scale_for(picture[1]));
-        let (size, texels) = match paint(&words(frame, shown), pct) {
+        let (size, texels) = match paint(&text, pct) {
             Ok(painted) => painted,
             Err(why) => {
                 tracing::debug!("panels: the frame rate: {why}");
@@ -85,16 +100,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn it_says_the_shown_pictures_with_frame_generation() {
-        let plain = said(16.9, None);
-        assert!(plain.ends_with(" 59"), "{plain}");
-        let more = said(16.9, Some(118));
-        assert!(more.starts_with(&plain) && more.ends_with(" 118"), "{more}");
+    fn it_says_the_shown_pictures_and_the_engine_s_with_frame_generation() {
+        assert!(matches!(words(16.9, None), Words::Own(_, number) if number == "59"));
+        assert_eq!(words(31.25, Some(Shown::counted(64, 2))), Words::Shown("64".into(), "32 FPS Native · FG x2".into()));
     }
 
     #[test]
     fn it_is_a_pill_of_glass_that_a_changing_number_does_not_move() {
-        let (size, texels) = paint(&words(16.9, Some(118)), 117).unwrap();
+        let (size, texels) = paint(&words(16.9, Some(Shown::counted(118, 2))), 117).unwrap();
         let at = |x: u32, y: u32| texels[(y * size[0] + x) as usize];
         assert_eq!([at(0, 0), at(size[0] - 1, size[1] - 1)], [0; 2], "nothing in its corners");
         let glass = (COVERS * 255.0).round() as u32;
@@ -105,5 +118,6 @@ mod tests {
         assert!(!paint(&words(16.9, None), 117).unwrap().1.iter().any(|&t| part(t) == theme::ACCENT));
         // (59 a second and 111: other figures, and more of them.)
         assert_eq!(paint(&words(16.9, None), 117).unwrap().0, paint(&words(9.0, None), 117).unwrap().0);
+        assert_eq!(size, paint(&words(9.0, Some(Shown::counted(222, 2))), 117).unwrap().0);
     }
 }

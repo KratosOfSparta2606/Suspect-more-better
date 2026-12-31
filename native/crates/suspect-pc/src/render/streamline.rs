@@ -731,7 +731,8 @@ pub(super) fn mark(frame: u64, kind: u32) -> i32 {
 
 // ---- The present --------------------------------------------------------------------------------------------------------------------------
 
-/// None are made while another window is in front, and again from the second present on that finds ours there.
+/// None are made while another window is in front (with [`goes_on_behind`] while ours is not to be seen), and again from the second present on that
+/// finds ours there.
 #[derive(Default)]
 struct Focus {
     held: bool,
@@ -747,6 +748,11 @@ impl Focus {
             self.returns = self.held;
         }
         self.held
+    }
+
+    /// That is why there are none. `own`: the upscaler is the game's own, with which there are none in front either (F1's row says what is missing).
+    fn is_why(&self, own: bool) -> bool {
+        self.held && !own
     }
 }
 
@@ -826,6 +832,24 @@ fn in_foreground() -> bool {
     // SAFETY: plain questions.
     unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut whose) };
     whose == std::process::id()
+}
+
+/// Behind another window it goes on for as long as some of the game's is in sight. Off by itself: the pause is as old as Streamline is here and nothing
+/// says what it was for, and nobody has seen an RTX 40 or 50 go on without it.
+fn goes_on_behind() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("SUSPECT_NATIVE_FG_BEHIND").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!("Streamline: frame generation goes on behind another window while the game's is in sight (SUSPECT_NATIVE_FG_BEHIND)");
+        }
+        on
+    })
+}
+
+/// Whether pictures may be made as the windows lie now. (While something measures it does not matter how they do.)
+fn may_go_on(in_front: impl FnOnce() -> bool, behind: impl FnOnce() -> bool, measuring: impl FnOnce() -> bool, in_sight: impl FnOnce() -> bool) -> bool {
+    in_front() || behind() && (measuring() || in_sight())
 }
 
 /// What was tagged for a present.
@@ -930,6 +954,8 @@ struct State {
     /// It said that the card's memory is full, and the log has it.
     full: bool,
     fewer: Fewer,
+    /// It did not say how many it showed at the last present: what it was told counts as shown.
+    supposed: bool,
     /// So many pictures to a frame are wanted, whatever the card or its driver allows.
     asked: u32,
 }
@@ -954,6 +980,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     status: 0,
     full: false,
     fewer: Fewer { told: 0, row: 0, makes: 0 },
+    supposed: false,
     asked: 0,
 });
 
@@ -1055,7 +1082,7 @@ pub(super) fn before_present(shows: &Shows) {
     if s.pictures.change(super::dlss::begun(), shows.inputs.map(|i| i.copies.of)) && !at_once() {
         s.begin_anew(f, shows.size);
     }
-    let rests = wanted > 0 && s.focus.holds(in_foreground());
+    let rests = wanted > 0 && s.focus.holds(may_go_on(in_foreground, goes_on_behind, super::frames::measuring, crate::system::window::is_in_sight));
     let earlier = s.earlier.take();
     // (A menu, a film, a load: there is nothing to make pictures of, and nothing is wrong.)
     let of = shows.inputs.filter(|_| wanted > 0 && !rests).and_then(|i| i.view.map(|view| (i, view)));
@@ -1238,6 +1265,18 @@ pub(crate) fn less() -> Option<[u32; 2]> {
     if live() { held(&STATE).less() } else { None }
 }
 
+/// How many it shows is what it was told, not what it counted ([`Fewer::came`]).
+pub(crate) fn supposed() -> bool {
+    let state = held(&STATE);
+    live() && state.on && state.supposed
+}
+
+/// Pictures are wanted of it, and it makes none because of the window in front.
+pub(crate) fn rests() -> bool {
+    let own = super::upscaler::is_own();
+    wants() > 0 && held(&STATE).focus.is_why(own)
+}
+
 /// It generates at this present, and sees to the times.
 pub(super) fn on() -> bool {
     live() && held(&STATE).on
@@ -1287,6 +1326,7 @@ pub(super) fn after_present() -> u32 {
         tries(|t| t.pictures = 0);
     }
     let told = state.generated;
+    state.supposed = said.num_frames_actually_presented < 2;
     state.fewer.came(told, said.num_frames_actually_presented)
 }
 

@@ -9,6 +9,10 @@
 //! Its methods begin with `lean_`, for `opt` has most of the same names. Left out: what it does for AMD, and its switches (each stands as
 //! it is there when nobody sets it). A field of bits is a shift and a mask here, not the card's own instruction, as in the ready pack.
 //!
+//! A Radeon's programs can have the stage too (`emit::cleans`). What is said there of a view's place stays said ([`keeps_marks`]), no loop
+//! becomes a scan in waves of 32, and no view is opened above the branch it is opened behind, but for one whose place is a number in the code
+//! ([`Module::lean_optimise_as`]; what `opt` moved before this stage stays where it put it).
+//!
 //! - [`DEAD`]: instructions without an effect whose result nothing reads
 //!   are left out (the lowering computes every dword of every register a
 //!   console instruction writes; a guarded write reads the register's old
@@ -72,6 +76,12 @@ mod mesh;
 mod tests;
 
 const PROMOTED_SRV_BASE: u8 = 128;
+
+/// Whether a place in a heap that is said to differ between lanes stays so, whatever is proved of it: on a Radeon, where some are said to on
+/// purpose (`Shader::heap_handle`).
+fn keeps_marks() -> bool {
+    crate::emit::radeon().is_some()
+}
 
 /// Lanes of the host's largest wave.
 fn host_lanes() -> u32 {
@@ -2326,7 +2336,14 @@ impl Module {
         passes: u32,
         profile: OptProfile,
     ) {
-        let cfg = self.lean_opt_config_for(passes, profile);
+        let mut cfg = self.lean_opt_config_for(passes, profile);
+        // (A view opened above its branch is opened on ways that never come to it, and AMD's driver has lost cards over places nobody was to look at. So
+        // on a Radeon neither pass runs that moves handles there: the one asks of no place whether the lanes above hold it alike, the other takes reads
+        // of the host's lists along.)
+        if crate::emit::radeon().is_some() {
+            cfg.hoist_heap_handles = false;
+            cfg.descriptors = DescMode::None;
+        }
         if passes & (MODULE & !DEAD & !WIDE) != 0 {
             // Values merged in one round can make two joins the same in
             // the next (a loop's registers that only go round), and a
@@ -2366,7 +2383,8 @@ impl Module {
                     changed |= self.lean_fold_uniform_wave_reads();
                     changed |= self.lean_collapse_invariant_wave_waterfalls();
                 }
-                if passes & (FOLD | WIDE) == (FOLD | WIDE) {
+                // (With the lanes of a wave of 64 it would look at each element twice, and miss those of lanes that are gone.)
+                if passes & (FOLD | WIDE) == (FOLD | WIDE) && crate::emit::radeon().is_none() {
                     changed |= self.lean_rewrite_interval_scan_loops();
                 }
                 if !changed {
@@ -5634,6 +5652,7 @@ impl Module {
                     return Some(self.lean_k(ty, 32, u64::from((kx as u32).reverse_bits())));
                 }
                 if name == "dx.op.createHandleFromHeap"
+                    && !keeps_marks()
                     && let Some(&idx) = args.get(1)
                     && let Some(&nu) = args.get(3)
                     && self.lean_int_k(nu) == Some((1, 1))
@@ -11596,7 +11615,7 @@ impl Module {
         let active_facts = (strict && !self.no_helper_lanes).then(|| self.lean_wave_uniformity_impl(true));
         // Keep `nonUniformIndex = true` on handles that feed `dx.op.getDimensions`
         // (directly or via `annotateHandle`) on AMD to prevent driver compiler crashes.
-        let mut keep_nu = vec![false; self.insts.len()];
+        let mut keep_nu = vec![keeps_marks(); self.insts.len()];
         if !(strict && nvidia) {
             for blk in &self.blocks {
                 for &id in &blk.body {

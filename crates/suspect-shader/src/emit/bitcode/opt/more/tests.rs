@@ -2285,7 +2285,7 @@ fn a_loop_counter_is_alike_though_lanes_skip_or_leave() {
     assert_eq!(reads_left_of_a_light_loop("again").0, 1);
 }
 
-/// A pixel program that opens places in the heaps the ways the lowering does, and what the pass for AMD's cards leaves of them: how many are read
+/// A pixel or a compute program that opens places in the heaps the ways the lowering does, and what the pass for AMD's cards leaves of them: how many are read
 /// of the first lane, and the bounds behind those.
 fn first_lanes(pixel: bool, differs: bool) -> (usize, Vec<u64>) {
     let mut s = Shader::new(pixel);
@@ -2322,9 +2322,11 @@ fn first_lanes(pixel: bool, differs: bool) -> (usize, Vec<u64>) {
 
 #[test]
 fn places_in_a_heap_are_read_of_the_first_lane_and_bounded_behind_that() {
-    assert_eq!(first_lanes(true, false), (2, vec![999_999, 600_000]));
-    // Places that differ between the lanes stay each lane's own.
-    assert_eq!(first_lanes(true, true), (0, vec![]));
+    for pixel in [true, false] {
+        assert_eq!(first_lanes(pixel, false), (2, vec![999_999, 600_000]));
+        // Places that differ between the lanes stay each lane's own.
+        assert_eq!(first_lanes(pixel, true), (0, vec![]));
+    }
 }
 
 /// A place of 16 bits is cut to them again behind the first lane's read, before its bound; a wider one is not.

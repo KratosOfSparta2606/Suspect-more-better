@@ -191,7 +191,8 @@ impl Clock {
         let mut text = format!("the card's time per frame over {} frames ({} lists had no clock):", s.frames, s.without);
         for (n, q) in s.queues.iter().enumerate() {
             let mut kinds: Vec<(u64, u64, u64)> = s.kinds.iter().filter(|((of, _), _)| *of == n).map(|((_, k), (t, c))| (*t, *c, *k)).collect();
-            kinds.sort_by_key(|k| std::cmp::Reverse(k.0));
+            // (A program that is held against another comes first: it is named however little it takes.)
+            kinds.sort_by_key(|k| std::cmp::Reverse((names.get(&k.2).is_some_and(|name| super::renewed::is_compared(name)), k.0)));
             let shown = kinds.len().min(self.named[n]);
             text.push_str(&format!(
                 " the {} queue worked {:.2} ms of {:.2} in {:.0} lists, {:.2} ms of it in {} kinds more than these:",

@@ -2974,6 +2974,8 @@ thread_local! {
     static FIRST_BITS_OF_NOTHING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// See [`with_exact_thirds`].
     static EXACT_THIRDS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// See [`with_fresh_rays`].
+    static FRESH_RAYS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     /// See [`with_told`].
     static TOLD: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     /// See [`with_idle_lds_reads`].
@@ -3134,6 +3136,14 @@ pub(super) fn with_exact_thirds<R>(place: Option<usize>, f: impl FnOnce() -> R) 
     let was = EXACT_THIRDS.replace(place);
     let r = f();
     EXACT_THIRDS.set(was);
+    r
+}
+
+/// Runs `f` with the `v_cmpx_ne_u32` at `place` of a program, which compares an id with -1, asking for the bit of a ray left out of this frame (`fresh_rays.rs`).
+pub(super) fn with_fresh_rays<R>(place: Option<usize>, f: impl FnOnce() -> R) -> R {
+    let was = FRESH_RAYS.replace(place);
+    let r = f();
+    FRESH_RAYS.set(was);
     r
 }
 
@@ -14527,6 +14537,13 @@ impl<'a> Lower<'a> {
                     (a, b)
                 } else {
                     (self.src(inst, 0)?, self.src(inst, 1)?)
+                };
+                // (`fresh_rays.rs`: of an id and -1, only the bit counts, and -1 has it.)
+                let (a, b) = if inst.name() == "v_cmpx_ne_u32" && FRESH_RAYS.get() == Some(inst.machine.offset) {
+                    let bit = self.s.m.i32(super::fresh_rays::LEFT_OUT);
+                    (self.s.m.bin(c, Bin::And, a, bit), self.s.m.bin(c, Bin::And, b, bit))
+                } else {
+                    (a, b)
                 };
                 let signed = ty == "i32" || ty == "i16";
                 let p = match op {

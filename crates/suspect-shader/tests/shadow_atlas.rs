@@ -158,6 +158,36 @@ fn every_lane_of_a_tile_has_the_tiles_entry_and_flags() {
     assert!(!text.contains("[uint2(_274, _275)] = 0.0f.xxxx"), "the flags are cleared while the other wave reads them");
 }
 
+/// What each vote of a program's lanes asks, but for those that only ask who is there.
+fn votes(text: &str) -> Vec<&str> {
+    let name = "WaveActiveBallot(";
+    let asked = text.match_indices(name).map(|(at, _)| {
+        let rest = &text[at + name.len()..];
+        let mut open = 1;
+        let end = rest.find(|c: char| {
+            open += i32::from(c == '(') - i32::from(c == ')');
+            open == 0
+        });
+        &rest[..end.unwrap()]
+    });
+    asked.filter(|&asked| asked != "true").collect()
+}
+
+/// A tile's entry in the atlas and its line in the filter's list are reserved and numbered by one vote, so no program asks its lanes one thing twice.
+/// (That what ships has no more votes than this is looked at in `suspect-pc`'s `renewed.rs`.)
+#[test]
+fn a_tiles_place_goes_by_the_vote_that_took_it() {
+    assert_eq!(votes("a = WaveActiveBallot(!(f(WaveActiveBallot(true).x) == b)).x; c = WaveActiveBallot(d);"), ["!(f(WaveActiveBallot(true).x) == b)", "d"]);
+    for name in ["96ccb14ef981fd85", "0e64f14fae060d04", "002e93a6cc2aa355", "dbdbf36298727135"] {
+        let text = replacement(&format!("{name}.compute.hlsl"));
+        let mut asked = votes(&text);
+        let all = asked.len();
+        asked.sort_unstable();
+        asked.dedup();
+        assert!(all > 0 && asked.len() == all, "{name}: {all} votes for {} conditions", asked.len());
+    }
+}
+
 /// The filters keep the mean of nine values, which fits the byte; their sum does not.
 #[test]
 fn the_filters_of_nine_values_keep_their_mean() {

@@ -5,8 +5,8 @@
 //! it for the window. Whoever ends that, ends the compiling: what is made is kept, and the next time goes on there.
 //!
 //! **Behind the game and not beside it**: the files of what is kept have one writer, so a game that runs beside the compiling would keep nothing. After
-//! "Play now", and after a first session that had no list of pipelines yet (before that one only what needs no list is made), `suspect-native native-later` therefore waits until the game is closed, goes on at idle priority without a window, and gives way to the next
-//! start ([`stop_later`]).
+//! "Play now", and after a first session (before that one only what needs no list is made, and what a list from elsewhere has), `suspect-native native-later` therefore waits until the game is closed, goes on at idle priority without a window, and gives way to the next
+//! start ([`stop_later`]). So does what is made with no game at all, `suspect-native run <game> --prepare`, at whatever step it is ([`alone_at_it`]).
 
 use std::fs::{File, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt;
@@ -29,7 +29,7 @@ use crate::preload_ui::{STEPS_DONE, step_line};
 
 /// Says for which card, driver, runtime and programs everything was made. It lies in the cache it speaks of: a benchmark has one of its own.
 const DONE: &str = "pipelines/pc/prepared.txt";
-/// Held open by the process that makes the rest behind the game, and the file that asks it to stop.
+/// Held open by the process that makes the rest behind the game, or everything without one, and the file that asks it to stop.
 const LOCK: &str = "preparing.lock";
 const STOP: &str = "preparing.stop";
 /// The pipelines this driver's compiler crashes on, in the cache: a line that says for which card and driver, and one for each.
@@ -59,7 +59,10 @@ fn name(card: &str, program: &Path) -> String {
         let time = is.as_ref().and_then(|m| m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |t| t.as_nanos());
         format!("{} {time}", is.map_or(0, |m| m.len()))
     };
-    let mut of = [card, &program.to_string_lossy(), &file("render.pack"), &file("render.pipelines"), &file("D3D12/D3D12Core.dll")].join("\n");
+    // (An RX 7000 card had the later ones' word before 3.3.0. Its programs are the same ones, and else their file is another: nothing is looked through
+    // again for the word.)
+    let card = card.replace("-rdna3", "-later");
+    let mut of = [card.as_str(), &program.to_string_lossy(), &file("render.pack"), &file("render.pipelines"), &file("D3D12/D3D12Core.dll")].join("\n");
     // (What mods brought. Named only where it is, so that nobody else has everything looked through again.)
     if folder.join("render.more.pack").is_file() {
         of += &format!("\n{}", file("render.more.pack"));
@@ -111,6 +114,12 @@ impl Job {
         self.lists().any(|bytes| bytes > 8)
     }
 
+    /// Whether the game has yet to show here what it creates, however much a list from elsewhere has: one of Classic's may be from its menu alone. (Its
+    /// program begins a list of its own in every session, and writes into it only what no other has.)
+    pub(super) fn is_new(&self) -> bool {
+        !self.has_list() || !self.cache.join(LISTS[0]).is_file()
+    }
+
     /// (Somebody may have emptied the cache since. The game's program looks closer by itself.)
     pub(super) fn is_done(&self) -> bool {
         let note = std::fs::read_to_string(self.cache.join(DONE)).unwrap_or_default();
@@ -125,9 +134,22 @@ impl Job {
         Some(format!("that takes {} on the disk of {}, and {} are free", super::gigabytes(ROOM), self.cache.display(), super::gigabytes(free)))
     }
 
-    /// `suspect-native native-prepare`. Without a list of pipelines it has done its work when what needs none is made (`native/`'s `prepare.rs`); that is not
-    /// everything, so nothing is written down of it.
+    /// `suspect-native native-prepare`.
     pub(super) fn before_play(&self) -> Result<i32> {
+        let (came, _) = self.ahead()?;
+        Ok(if came == PART { NOT_ALL } else { 0 })
+    }
+
+    /// `suspect-native native-ready`: the same with no game to follow. Its last line is for who asked for it ([`prepared_line`]).
+    pub(super) fn without_play(&self) -> Result<i32> {
+        let (came, far) = self.ahead()?;
+        println!("{}", prepared_line(came, far));
+        Ok(0)
+    }
+
+    /// Has made what can be made without the game and prints how far that is: what came of it, and how far it got. Without a list of pipelines it has done
+    /// its work when what needs none is made (`native/`'s `prepare.rs`); that is not everything, so nothing is written down of it.
+    fn ahead(&self) -> Result<(&'static str, Far)> {
         let (first, last) = (!self.has_list(), std::cell::Cell::new(Far::default()));
         let whole = self.compile(0, &|far| {
             last.set(far);
@@ -139,7 +161,7 @@ impl Job {
         if over {
             println!("{STEPS_DONE}");
         }
-        Ok(if over { 0 } else { NOT_ALL })
+        Ok((if !over { PART } else if self.is_new() { FIRST } else { ALL }, last.get()))
     }
 
     /// `suspect-native native-later`.
@@ -196,6 +218,19 @@ impl Job {
     }
 }
 
+/// What came of the pipelines made ahead of play: nothing is missing; nothing is of what is known, and the game has not run here yet, which may show more
+/// ([`Job::is_new`]); or something still is.
+const ALL: &str = "all";
+const FIRST: &str = "first";
+const PART: &str = "part";
+
+/// The last line of `run --prepare`, for the launcher: what came of it, how many pipelines were looked at, and how many of them are still missing.
+fn prepared_line(came: &str, far: Far) -> String {
+    // (None may be missing, and yet not all be kept: the disk was full.)
+    let left = if came == PART { far.missing.saturating_sub(far.made).max(1) } else { 0 };
+    format!("prepared {came} {} {left}", far.looked)
+}
+
 /// What there is to say of the list of pipelines the driver's compiler crashes on.
 fn broken(list: &str) -> Vec<String> {
     const TOLD: usize = 40;
@@ -217,21 +252,39 @@ fn held(file: &Path) -> Option<File> {
     OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(file).ok()
 }
 
-/// Has the process that works behind the last game stop, if there is one, and waits for it.
-pub(super) fn stop_later(folder: &Path) {
+/// For work with no game behind it (`run --prepare`), from its first step to its last: nobody else is at the same files, and a start that comes meanwhile has it
+/// `leave`, at whatever it is ([`stop_later`]).
+pub(super) fn alone_at_it(folder: &Path, leave: impl FnOnce() + Send + 'static) -> Result<File> {
+    // (The first of all begins before anything of ours is there.)
+    std::fs::create_dir_all(folder).with_context(|| format!("making {}", folder.display()))?;
+    let lock = held(&folder.join(LOCK)).context("another suspect-native.exe is making the pipelines already")?;
+    let stop = folder.join(STOP);
+    let _ = std::fs::remove_file(&stop);
+    std::thread::spawn(move || {
+        while !stop.exists() {
+            std::thread::sleep(LOOK);
+        }
+        leave();
+    });
+    Ok(lock)
+}
+
+/// Has the process that works behind the last game or without one stop, if there is one, and waits for it. Whether there was.
+pub(super) fn stop_later(folder: &Path) -> bool {
     let (lock, stop) = (folder.join(LOCK), folder.join(STOP));
     if !lock.exists() || held(&lock).is_some() {
-        return;
+        return false;
     }
     println!("native         pipelines are being made in the background: that stops now");
     if std::fs::write(&stop, b"").is_err() {
-        return;
+        return false;
     }
     let began = Instant::now();
     while held(&lock).is_none() && began.elapsed() < PATIENCE + Duration::from_secs(5) {
         std::thread::sleep(LOOK);
     }
     let _ = std::fs::remove_file(&stop);
+    true
 }
 
 // ---- What the two processes tell each other ----------------------------------------------------------------------------------------------
@@ -501,6 +554,7 @@ mod tests {
         let before = name("card", &program);
         assert_eq!(before, name("card", &program));
         assert_ne!(before, name("card, driver 2", &program));
+        assert_eq!(name("card, programs for amd-64-rdna3", &program), name("card, programs for amd-64-later", &program));
         // What was made for a program of another name in the same folder (`suspect-native.exe`, before the identity) is not this one's.
         assert_ne!(before, name("card", &folder.join("suspect-native.exe")));
         std::fs::write(folder.join("render.pack"), b"x").unwrap();
@@ -508,6 +562,22 @@ mod tests {
         assert_ne!(before, without);
         std::fs::write(folder.join("render.more.pack"), b"x").unwrap();
         assert_ne!(without, name("card", &program));
+    }
+
+    #[test]
+    fn a_list_from_elsewhere_leaves_the_first_session_a_first_one() {
+        let at = Scratch::new("new");
+        let job = job(&at.0);
+        std::fs::create_dir_all(job.cache.join("pipelines/pc")).unwrap();
+        assert!(job.is_new());
+        std::fs::write(job.cache.join(LISTS[1]), b"VICPSOS1 and more").unwrap();
+        assert!(job.has_list() && job.is_new());
+        // The game has run: it met nothing that is not in there.
+        std::fs::write(job.cache.join(LISTS[0]), b"VICPSOS1").unwrap();
+        assert!(!job.is_new());
+        // Or it ended before it had created any.
+        std::fs::remove_file(job.cache.join(LISTS[1])).unwrap();
+        assert!(job.is_new());
     }
 
     /// The other process of the test below: this test program once more, which does what the game's does with the page.
@@ -548,6 +618,16 @@ mod tests {
         assert!(far(9, 9, 9).all_made() && far(9, 0, 0).all_made());
         // Broken off, or ended before it had looked.
         assert!(!far(9, 9, 8).all_made() && !far(0, 0, 0).all_made());
+    }
+
+    /// (`launcher/src-tauri/src/native.rs`, `prepared_of`, reads the same three.)
+    #[test]
+    fn the_launcher_is_told_what_came_of_a_preparation() {
+        let far = |looked, missing, made| Far { looked, missing, made, ..Far::default() };
+        assert_eq!(prepared_line(ALL, far(84177, 120, 120)), "prepared all 84177 0");
+        assert_eq!(prepared_line(FIRST, far(2682, 2682, 2682)), "prepared first 2682 0");
+        assert_eq!(prepared_line(PART, far(84177, 120, 20)), "prepared part 84177 100");
+        assert_eq!(prepared_line(PART, far(84177, 120, 120)), "prepared part 84177 1", "made, and not kept");
     }
 
     #[test]
@@ -628,7 +708,7 @@ mod tests {
     fn the_next_start_has_the_one_in_the_background_stop() {
         let at = Scratch::new("later");
         let folder = at.0.clone();
-        stop_later(&folder);
+        assert!(!stop_later(&folder), "there is none");
         let lock = held(&folder.join(LOCK)).unwrap();
         assert!(held(&folder.join(LOCK)).is_none());
         let stop = folder.join(STOP);
@@ -638,7 +718,23 @@ mod tests {
             }
             drop(lock);
         });
-        stop_later(&folder);
+        assert!(stop_later(&folder));
+        other.join().unwrap();
+        assert!(held(&folder.join(LOCK)).is_some() && !folder.join(STOP).exists());
+    }
+
+    #[test]
+    fn the_next_start_has_a_preparation_without_a_game_leave() {
+        let at = Scratch::new("alone");
+        let folder = at.0.join("native");
+        let (told, hears) = std::sync::mpsc::channel();
+        let lock = alone_at_it(&folder, move || told.send(()).unwrap()).unwrap();
+        assert!(alone_at_it(&folder, || panic!("it never began")).is_err(), "one at a time");
+        let other = std::thread::spawn(move || {
+            hears.recv().unwrap();
+            drop(lock);
+        });
+        assert!(stop_later(&folder));
         other.join().unwrap();
         assert!(held(&folder.join(LOCK)).is_some() && !folder.join(STOP).exists());
     }

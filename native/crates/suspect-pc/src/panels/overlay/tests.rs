@@ -1,4 +1,5 @@
 use super::*;
+use crate::panels::figures::Shown;
 
 /// Figures as a game has them.
 fn facts() -> Facts {
@@ -31,7 +32,11 @@ fn facts() -> Facts {
 
 /// Every name with its number: the rows', and those of the parts of a bar.
 fn values(rows: &[Row]) -> Vec<(&str, &str)> {
-    rows.iter().filter_map(|r| if let Row::Metric { label, value, .. } | Row::Part { label, value, .. } = r { Some((*label, value.as_str())) } else { None }).collect()
+    rows.iter().filter_map(|r| match r {
+        Row::Metric { label, value, .. } | Row::Part { label, value, .. } => Some((*label, value.as_str())),
+        Row::Under(text) => Some(("", text.as_str())),
+        _ => None,
+    }).collect()
 }
 
 #[test]
@@ -57,9 +62,10 @@ fn the_medium_one_has_what_one_looks_at_most() {
         of.rows.iter().filter_map(|r| if let Row::Meter { label, value, part, colour } = r { Some((*label, value.clone(), (part * 100.0).round() as u32, *colour)) } else { None }).collect()
     };
     let said = |label, value: &str, part| (label, value.to_owned(), part, theme::TEXT_MAIN);
-    assert_eq!(meters(&of), [said("GPU", "97%", 97), said("VRAM", "8.6/11.0 GB", 78), said("CPU", "55%", 55), said("RAM", "18.6/31 GB", 60)]);
+    assert_eq!(meters(&of), [said("GPU", "97%", 97), said("VRAM", "8.6/11.0 GB", 78), said("CPU", "55%", 55), said("PC RAM", "18.6/31 GB", 60)]);
     let names: Vec<_> = values(&of.rows).iter().map(|v| v.0).collect();
-    assert_eq!(names, ["FPS", "Frame", "1% low", "Longest", "Upscaler", "Output", "Shaders"]);
+    assert_eq!(names, ["FPS", "Frame", "1% low", "Longest", "Game RAM", "Upscaler", "Output", "Shaders"]);
+    assert!(values(&of.rows).contains(&("Game RAM", "9.4 GB")), "what is in the PC's memory, not what was promised");
     assert!(of.graphs.is_none() && of.below.is_empty());
     let gb = |n: f64| (n * f64::from(1 << 30)) as u64;
     facts.card = Some([[gb(10.8), gb(11.0)], [0, gb(8.0)]]);
@@ -106,13 +112,60 @@ fn a_picture_larger_than_the_window_has_both_sizes() {
     assert_eq!([line(&facts, "Output"), line(&facts, "Window")], [Some("2560×1440  HDR".into()), Some("1920×1080".into())]);
 }
 
+/// With generated pictures the first number is what was counted at the screen, not a product, and the engine's own frames stand under it with all
+/// that is theirs named so. Without them nothing is another than before.
 #[test]
-fn generated_pictures_have_a_line_while_there_are_any() {
+fn generated_pictures_come_first_and_the_engine_s_frames_under_them() {
     let mut facts = facts();
-    let line = |facts: &Facts| values(&facts.stats(&Look::default()).rows).iter().find(|(label, _)| *label == "With frame gen").map(|(_, v)| (*v).to_owned());
-    assert_eq!(line(&facts), None);
-    facts.numbers.shown = Some(118);
-    assert_eq!(line(&facts), Some("118 FPS".into()));
+    let head = |facts: &Facts, whole: bool| {
+        let rows = if whole { facts.stats(&Look::default()) } else { facts.glance(&Look::default()) }.rows;
+        values(&rows).iter().take_while(|(label, _)| !["Console", "Game RAM"].contains(label)).map(|&(label, value)| (label.to_owned(), value.to_owned())).collect::<Vec<_>>()
+    };
+    for whole in [false, true] {
+        facts.numbers.shown = None;
+        let plain = head(&facts, whole);
+        assert_eq!((plain[0].0.as_str(), plain[1].0.as_str()), ("FPS", "Frame"));
+        assert!(!plain.iter().any(|(label, value)| label.contains("Native") || value.contains("Native") || value.contains("FG")), "{plain:?}");
+        // (59.6 of the engine's a second: twice that is not 113.)
+        facts.numbers.shown = Some(Shown::counted(113, 2));
+        let with = head(&facts, whole);
+        assert_eq!(with[..2], [("On screen".to_owned(), "113 FPS".to_owned()), (String::new(), "60 FPS Native · FG x2".to_owned())]);
+        // The same numbers of the same frames, by another name.
+        let own: Vec<_> = plain[1..].iter().map(|(label, value)| (format!("{label} · Native"), value.clone())).collect();
+        assert_eq!(with[2..], own);
+    }
+}
+
+/// The names fit beside their numbers in every language, with "Native" behind them too.
+#[test]
+fn what_is_new_fits_in_every_language() {
+    use draw::{Face, Sheet, text_px};
+    let mut sheet = Sheet::new([600, 40], 0).unwrap();
+    let texts = [
+        ("panel.on_screen", "", "1000 FPS", 22),
+        ("perf.frame", " · Native", "100.0 ms", 12),
+        ("perf.1pct_low", " · Native", "100.0 FPS", 12),
+        ("perf.01pct_low", " · Native", "100.0 FPS", 12),
+        ("perf.longest", " · Native", "1000 ms", 12),
+        ("perf.game_ram", "", "100.0 GB", 12),
+        ("panel.pc_ram", "", "100.0/128 GB", 12),
+    ];
+    for (key, behind, value, number) in texts {
+        for text in suspect_core::i18n::in_every(key) {
+            // (At 100 %: 272 wide, less the room at both ends and the least between the two.)
+            let wide = sheet.width(&format!("{text}{behind}"), Face::plain(text_px(10, 100))) + sheet.width(value, Face::strong(text_px(number, 100)).figures());
+            assert!(wide <= 272 - 2 * 12 - 6, "{text}{behind} {value}: {wide}");
+        }
+    }
+}
+
+#[test]
+fn frame_generation_that_rests_behind_another_window_is_told() {
+    let mut facts = facts();
+    facts.numbers.rests = true;
+    for rows in [facts.glance(&Look::default()).rows, facts.stats(&Look::default()).rows] {
+        assert!(values(&rows).contains(&("Frame gen", "Rests (other window)")), "{rows:?}");
+    }
 }
 
 #[test]
@@ -146,6 +199,10 @@ fn only_what_is_known_has_a_line() {
         ("Waits for GPU", "5.2 ms"),
         ("Reflex waits", "37.4 ms"),
         ("VRAM", "8.6/11.0 GB"),
+        ("Game RAM", "9.4 GB"),
+        ("PC RAM", "18.6/31 GB"),
+        ("Commit", "14.2 GB"),
+        ("Free RAM", "12.6 GB"),
         ("Shaders", "12 queued"),
     ] {
         assert!(said.contains(&want), "{want:?}: {said:?}");
@@ -184,10 +241,12 @@ fn a_card_filled_with_what_stays_for_later_is_not_called_full() {
 #[test]
 fn the_frames_have_their_line_and_the_generated_ones_their_colour() {
     let mut facts = facts();
-    facts.numbers.shown = Some(118);
+    let first = |facts: &Facts| if let Some(Row::Metric { colour, .. }) = facts.stats(&Look::default()).rows.first() { Some(*colour) } else { None };
+    facts.numbers.shown = Some(Shown::counted(118, 2));
+    assert_eq!(first(&facts), Some(theme::ACCENT));
+    facts.numbers.shown = None;
+    assert_eq!(first(&facts), Some(theme::TEXT_MAIN));
     let rows = facts.stats(&Look::default()).rows;
-    let colour = |of: &str| rows.iter().find_map(|r| if let Row::Metric { label, colour, .. } = r { (*label == of).then_some(*colour) } else { None });
-    assert_eq!([colour("FPS"), colour("With frame gen")], [Some(theme::TEXT_MAIN), Some(theme::ACCENT)]);
     // The line follows how long a frame takes, with as many frames as the figures keep.
     assert!(matches!(&rows[..3], [Row::Metric { label: "FPS", bold: true, .. }, Row::Metric { label: "Frame", .. }, Row::Trace(frames)] if frames.len() == stats::FRAMES));
     let mut look = Look::default();
@@ -267,9 +326,9 @@ fn what_painting_costs() {
         took[took.len() / 2]
     }
     let mut facts = facts();
-    facts.numbers.shown = Some(118);
+    facts.numbers.shown = Some(Shown::counted(118, 2));
     let all = Says::All(facts.stats(&Look::default()));
-    let little = Says::Little(Said::of(facts.numbers.frame, facts.numbers.slow.map(|s| s[0]), Some(118), true));
+    let little = Says::Little(Said::of(facts.numbers.frame, facts.numbers.slow.map(|s| s[0]), Some(Shown::counted(118, 2)), true));
     let mut overlay = Overlay::default();
     for picture in [[1920, 1080], [3840, 2160]] {
         for (name, says) in [("all", &all), ("one line", &little)] {
@@ -279,9 +338,10 @@ fn what_painting_costs() {
             });
             println!("painting {name} at {}: {us} us", picture[1]);
         }
-        let us = middle(|| _ = line::Line::default().pane(Some(16.9), Some(118), picture).unwrap());
+        let us = middle(|| _ = line::Line::default().pane(Some(16.9), Some(Shown::counted(118, 2)), picture).unwrap());
         println!("painting the frame rate at {}: {us} us", picture[1]);
     }
+    println!("asking for the memory: {} us", middle(|| _ = Memory::now().unwrap()));
 }
 
 /// A picture that stands for the game, to judge the glass over: a bright day, or a night with lights; both with something on them to see.
@@ -333,7 +393,7 @@ fn pictures_for_a_look() {
     let gb = |n: f64| (n * f64::from(1 << 30)) as u64;
     // A game with generated pictures in which much is wrong at once.
     let mut troubled = facts();
-    troubled.numbers.shown = Some(118);
+    troubled.numbers.shown = Some(Shown::counted(118, 2));
     troubled.numbers.waiting = 41;
     troubled.each.as_mut().unwrap().late = 3.0;
     troubled.each.as_mut().unwrap().held[On::Programs as usize] = 31_000.0;
@@ -357,17 +417,18 @@ fn pictures_for_a_look() {
         let mut solid = Look::default();
         solid.opacity = 1.0;
         // (As Chinese has it: letters that Inter has not, on the same line as the figures.)
-        let far = [("帧率：", "59.2"), ("输出：", "118")].map(|(name, number)| (name.to_string(), number.to_string()));
+        let far = line::Words::Own("帧率：".into(), "59".into());
         let (size, texels) = line::paint(&far, draw::scale_for(picture[1])).unwrap();
         let small = [
             rate(None),
-            rate(Some(118)),
+            rate(Some(Shown::counted(118, 2))),
             Arc::new(Pane { at: [0, 0], size, texels }),
             paint(little(None, true), &Look::default()),
-            paint(little(Some(118), true), &Look::default()),
+            paint(little(Some(Shown::counted(118, 2)), true), &Look::default()),
             paint(little(None, false), &Look::default()),
-            paint(little(Some(118), true), &solid),
-            paint(little(Some(118), true), &thin),
+            paint(little(Some(Shown::counted(118, 2)), false), &Look::default()),
+            paint(little(Some(Shown::counted(118, 2)), true), &solid),
+            paint(little(Some(Shown::counted(118, 2)), true), &thin),
         ];
         shot(&folder, &format!("small-{}", picture[1]), &small);
         shot(&folder, &format!("medium-{}", picture[1]), &[paint(Says::Medium(facts().glance(&Look::default())), &Look::default()), paint(Says::Medium(troubled.glance(&every)), &every)]);
@@ -375,6 +436,24 @@ fn pictures_for_a_look() {
         shot(&folder, &format!("full-fg-alerts-{}", picture[1]), &[paint(Says::All(troubled.stats(&every)), &every)]);
         shot(&folder, &format!("full-see-{}", picture[1]), &[paint(Says::All(troubled.stats(&through)), &through)]);
         if picture[1] == 1080 {
+            // The three sizes and the line on top without generated pictures and with them, at 32 of the engine's a second.
+            let mut with = facts();
+            with.numbers = Figures { card: n.card, processor: n.processor, waiting: 0, ..Figures::of_frames(&(0..1800).map(|i| if i % 97 == 0 { 41.0 } else { 31.0 + (i % 7) as f32 * 0.1 }).collect::<Vec<_>>()) };
+            for tag in ["en", "es", "de", "fr", "it", "pl", "pt-BR", "ru", "tr", "cs", "zh-CN", "zh-TW"] {
+                suspect_core::i18n::set_language(Some(tag));
+                let mut all: [Vec<Arc<Pane>>; 3] = Default::default();
+                for shown in [None, Some(Shown::counted(64, 2))] {
+                    with.numbers.shown = shown;
+                    let of = &with.numbers;
+                    let paint = |says| Overlay::default().painted(says, Look::default(), picture, 1.0, false).unwrap();
+                    all[0].extend([line::Line::default().pane(of.frame, shown, picture).unwrap(), paint(Says::Little(Said::of(of.frame, of.slow.map(|s| s[0]), shown, true)))]);
+                    all[1].push(paint(Says::Medium(with.glance(&Look::default()))));
+                    all[2].push(paint(Says::All(with.stats(&Look::default()))));
+                }
+                for (name, panes) in ["small", "medium", "whole"].iter().zip(&all) {
+                    shot(&folder, &format!("fg-{name}-{tag}"), panes);
+                }
+            }
             for tag in ["es", "de"] {
                 suspect_core::i18n::set_language(Some(tag));
                 shot(&folder, &format!("full-fg-alerts-{tag}-1080"), &[Overlay::default().painted(Says::All(troubled.stats(&every)), every.clone(), picture, 1.0, false).unwrap()]);

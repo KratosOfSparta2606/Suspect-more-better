@@ -61,6 +61,7 @@ The rows players change most (each is in its own tab too), then the pinned rows 
 | Row | Setting key | Native program |
 | --- | --- | --- |
 | DLSS model | menu `dlss_preset` | works |
+| Calmer reflections with DLSS | menu `calm_reflections` | works (`rows::set`, at once): `SUSPECT_NATIVE_CALM_REFLECTIONS`, `render/calm.rs`, off by default; nothing without DLSS, nor while Ray Reconstruction makes the pictures |
 | Sharpen amount | `upscaler_sharpening` | works |
 | Sharpener | menu `sharpener` | works (native key `upscaler_sharpener`) |
 

@@ -15,6 +15,8 @@ const GRAPH_NAMES: [&str; GRAPHS] = ["FPS/60", "CPU", "RAM", "VRAM"];
 /// What stands on top of it.
 const TITLE: &str = "SUSPECT NATIVE";
 const WIDTH: u32 = 272;
+/// Behind the name of a number of the engine's own frames while generated pictures are shown between them.
+const NATIVE: &str = " · Native";
 /// The short name of the small parts together.
 pub(super) const OTHER: &str = "OTH";
 
@@ -73,6 +75,8 @@ pub(super) enum Row {
     /// A name and its number over a bar that is filled so far (0 to 1); in a colour of what is wrong the bar has it too.
     Meter { label: &'static str, value: String, part: f32, colour: Colour },
     Line(String),
+    /// What belongs to the first number, under it at the right end: smaller, and still to be read while playing.
+    Under(String),
     Divider,
     /// How long the last frames took, the oldest first (milliseconds): a line across the panel.
     Trace(Vec<f32>),
@@ -90,6 +94,11 @@ pub(super) fn strong(label: &'static str, value: String, colour: Colour) -> Row 
 
 pub(super) fn small(label: &'static str, value: String, colour: Colour) -> Row {
     Row::Metric { label, value, colour, bold: false, small: true }
+}
+
+/// A name in the language shown. Behind what is of the engine's own frames alone stands "Native", which is the same in every language.
+fn named_as(label: &str) -> String {
+    label.strip_suffix(NATIVE).map_or_else(|| say(label).into_owned(), |of| format!("{}{NATIVE}", say(of)))
 }
 
 /// All that is on it.
@@ -148,7 +157,7 @@ impl Measures {
     fn step(&self, row: &Row) -> u32 {
         match row {
             Row::Metric { bold: true, small: false, .. } => self.first,
-            Row::Metric { small: false, .. } => self.step,
+            Row::Metric { small: false, .. } | Row::Under(_) => self.step,
             Row::Metric { .. } | Row::Part { .. } | Row::Line(_) => self.small_step,
             Row::Meter { .. } => self.step + 2 * self.gap,
             Row::Divider => self.divider,
@@ -308,6 +317,11 @@ fn draw(c: &mut Sheet, row: &Row, y: u32, m: &Measures) {
             let label = c.fitted(&label, name, begins - left - of(6) as i32);
             c.text([left, at], label, name, theme::TEXT_SECOND, false);
         }
+        Row::Under(text) => {
+            let face = Face::plain(text_px(12, m.pct)).figures();
+            let text = c.fitted(text, face, right - left);
+            c.text([right, (y + m.step / 2) as i32 + face.middle()], text, face, theme::TEXT_MAIN, true);
+        }
         Row::Metric { label, value: says, colour, bold, small } => {
             let (step, name, number, unit) = if *small {
                 let number = if *bold { Face::strong(text_px(11, m.pct)) } else { Face::plain(text_px(11, m.pct)) };
@@ -323,7 +337,7 @@ fn draw(c: &mut Sheet, row: &Row, y: u32, m: &Measures) {
                 begins -= of(5) as i32 + wide as i32;
                 c.round([begins as f32, middle - wide / 2.0], [begins as f32 + wide, middle + wide / 2.0], wide / 2.0, *colour);
             }
-            let label = say(label);
+            let label = named_as(label);
             let label = c.fitted(&label, name, begins - left - of(6) as i32);
             c.text([left, at], label, name, if *small && !*bold { theme::TEXT_THIRD } else { theme::TEXT_SECOND }, false);
         }

@@ -6,10 +6,12 @@ use super::page::*;
 pub(super) struct Figures {
     /// How long a frame took on average in the last second (milliseconds, as all of them here).
     pub(super) frame: Option<f32>,
-    /// How many pictures a second the window shows, if some are generated.
-    pub(super) shown: Option<u32>,
+    /// How many pictures a second the window shows, if some are generated, and how many there are to a frame.
+    pub(super) shown: Option<Shown>,
     /// Pictures to a frame, asked for and shown, if fewer are shown.
     pub(super) less: Option<[u32; 2]>,
+    /// None are generated for as long as another window is in front.
+    pub(super) rests: bool,
     /// ... on average the slowest hundredth of the frames of the last minute, the slowest thousandth, and the longest.
     pub(super) slow: Option<[f32; 3]>,
     /// The last frames, one after the other.
@@ -21,10 +23,32 @@ pub(super) struct Figures {
     pub(super) card_later: u64,
     /// How busy the processor is: with the game, with everything.
     pub(super) processor: Option<[f32; 2]>,
-    /// Ordinary memory: what the game has, and what is free.
+    /// Ordinary memory: what of the game's is in it, and what is free.
     pub(super) memory: Option<[u64; 2]>,
     /// Pipelines that are being made.
     pub(super) waiting: u64,
+}
+
+/// The pictures that come to the screen, generated ones too.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Shown {
+    /// How many a second, and how many to a frame of the engine's in that second.
+    pub(super) all: u32,
+    pub(super) times: u32,
+    /// Whoever makes them did not say how many it showed: as many as it was asked for are taken for shown.
+    pub(super) supposed: bool,
+}
+
+impl Shown {
+    /// How many a second; one that nobody counted has a sign before it.
+    pub(super) fn said(&self) -> String {
+        format!("{}{}", if self.supposed { "~" } else { "" }, self.all)
+    }
+
+    #[cfg(test)]
+    pub(super) fn counted(all: u32, times: u32) -> Shown {
+        Shown { all, times, supposed: false }
+    }
 }
 
 /// Columns of the graph.
@@ -60,11 +84,16 @@ impl Figures {
     fn short(&self) -> Page {
         let mut p = Page::wide(15.5);
         let y = p.more(2.2);
-        p.words([0.8, y], [4.6, 2.2], rate(self.frame), How::of(TEXT).em(1.35).bold());
-        let beside = self.shown.map_or_else(|| time(self.frame), |n| format!("{n} shown"));
+        p.words([0.8, y], [4.6, 2.2], self.fast(), How::of(TEXT).em(1.35).bold());
+        let beside = self.shown.map_or_else(|| time(self.frame), |shown| format!("{} · x{}", rate(self.frame).trim_end_matches(" fps"), shown.times));
         p.words([5.2, y], [4.4, 2.2], beside, How::of(QUIET).at(Side::Right));
         p.words([9.8, y], [4.9, 2.2], format!("1% {}", rate(self.slow.map(|s| s[0]))), How::of(VALUE).at(Side::Right));
         p
+    }
+
+    /// How many pictures a second come to the screen.
+    fn fast(&self) -> String {
+        self.shown.map_or_else(|| rate(self.frame), |shown| shown.said() + " fps")
     }
 
     fn whole(&self) -> Page {
@@ -74,7 +103,7 @@ impl Figures {
         let mut p = Page::wide(WIDTH);
         p.more(0.35);
         let y = p.more(2.6);
-        p.words([MARGIN, y], [INSIDE, 2.6], rate(self.frame), How::of(TEXT).em(1.9).bold());
+        p.words([MARGIN, y], [INSIDE, 2.6], self.fast(), How::of(TEXT).em(1.9).bold());
         p.words([MARGIN, y], [INSIDE, 2.6], time(self.frame), How::of(QUIET).em(1.2).at(Side::Right));
         // The lines are sixty frames a second and thirty.
         let y = p.more(3.6);
@@ -91,8 +120,8 @@ impl Figures {
             p.fill([MARGIN, y], [INSIDE, 0.25], LINE);
             p.fill([MARGIN, y], [INSIDE * part.clamp(0.0, 1.0), 0.25], colour);
         };
-        if let Some(n) = self.shown {
-            line(&mut p, "with generated ones", format!("{n} fps"), TEXT);
+        if let Some(shown) = self.shown {
+            line(&mut p, &format!("Native · FG x{}", shown.times), rate(self.frame), TEXT);
         }
         if let Some([asked, shown]) = self.less {
             line(&mut p, "frame generation", format!("{shown}x of {asked}x"), TEXT);
@@ -208,10 +237,13 @@ mod tests {
         assert!(all.size[1] > few.size[1]);
         let colour = |of: &str| all.marks.iter().find_map(|m| if let Mark::Words { text, how, .. } = m { (text == of).then_some(how.colour) } else { None });
         assert_eq!((colour("11.0 GB of 10.0 GB"), colour("game 13.0 GB   free 0.5 GB")), (Some(BAD), Some(WARN)));
-        // Generated pictures are said beside the engine's own.
-        f.shown = Some(99);
-        assert_eq!(f.page(false).text(), ["50 fps", "99 shown", "1% 50 fps"]);
-        assert!(f.page(true).text().contains(&"99 fps"));
+        // With generated pictures what comes to the screen is first, and the engine's own beside it.
+        f.shown = Some(Shown::counted(99, 2));
+        assert_eq!(f.page(false).text(), ["99 fps", "50 · x2", "1% 50 fps"]);
+        f.shown = Some(Shown { supposed: true, ..Shown::counted(99, 2) });
+        assert_eq!(f.page(false).text()[0], "~99 fps", "nobody counted them");
+        let whole = f.page(true);
+        assert!(["~99 fps", "Native · FG x2", "50 fps"].iter().all(|said| whole.text().contains(said)), "{:?}", whole.text());
         // Without a frame there are no numbers, and nothing is divided by nought.
         assert_eq!(Figures::default().page(false).text(), ["- fps", "- ms", "1% - fps"]);
         Figures::default().page(true);

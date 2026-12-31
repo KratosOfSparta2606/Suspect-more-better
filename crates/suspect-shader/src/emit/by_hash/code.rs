@@ -43,6 +43,21 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
     0xBF8E_FFFF, // +0x84 s_sleep 0xffff
     0x8100_0481, // +0x88 s_add_i32 s0, 1, s4 (src_pops_exiting_wave_id for the 1)
 ];
+// The weight of one ray in the opaque reflections' second temporal resolve (71883e40620a567a), the same at four places: the title's code from
+// the wait on (a no-op in translation, its word is the room), and the heaviest weight so far kept in v47.
+const A_RAYS_WEIGHT: &[u32] = &[
+    0xCC0F_022B, // +0x00 v_pk_add_f16 v43, v43, -v38: from the pixel to the ray's point
+    0x5802_4D2B,
+    0xCC10_002B, // +0x08 v_pk_mul_f16 v43, v43, v43
+    0x1802_572B,
+    0x6456_56F9, // +0x10 v_add_f16 v43, v43, v43 src1_sel:WORD_1: the distance squared
+    0x0506_062B,
+    0xD74B_002B, // +0x18 v_fma_f16 v43, v43, 5.0, 1.0
+    0x03C9_FF2B,
+    0x0000_4500,
+    0x7E56_A92B, // +0x24 v_rcp_f16 v43, v43
+    0x725E_5F2B, // +0x28 v_max_f16 v47, v43, v47
+];
 &[
     // The heap defragmenter's relocations: thread groups of 128, two console waves, LDS.
     //
@@ -968,6 +983,119 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
             0xBF85_008C, // s_cbranch_scc1 0x131d4 (s_endpgm)
         ],
     },
+    // The same program, the light of the 3 x 3 texels around a pixel: its mean and spread, which the history is held to.
+    //
+    // Everywhere else it asks a texel's ray id first whether there was a ray (bit 29: there was none) and leaves its light alone if not. Here
+    // it does not, and what lies in such a texel is light of another time: on water at night the reflection of noon was let through.
+    //
+    // It reads up to four texels in the place of each: that one, at an edge the one two steps on, at a corner the two beside that as well,
+    // until one has light in it. Light of nought is how it knows that there is nothing, and such a texel is not counted. So each read of light
+    // is followed by that of the same texel's id, and the light is nought where the id says that there was no ray: the next one is looked at,
+    // and the sums and the count take none of it. With none left the pixel goes by its own light alone, as it always could.
+    //
+    // The title has the pass over a column twice, one behind the other; here it is one, and runs three times. What it does with the light it
+    // found stays where it is (0x12380-0x12460). s16 to s23 are free here: they are next written at 0x12684, 0x12768 and 0x12774.
+    Code {
+        len: 78528,
+        fnv: 0x50dd_1599_dd20_8467,
+        from: 0x12210,
+        to: 0x12380,
+        every_host: true,
+        words: &[
+            0x4A26_1409, // v_add_nc_u32 v19, s9, v10: x
+            0x4A28_2609, // v_add_nc_u32 v20, s9, v19: x two steps on
+            0xF40C_0424, // s_load_dwordx8 s[16:23], s[72:73], 0xc0: the rays' ids
+            0xFA00_00C0,
+            0xBE88_03C1, // s_mov_b32 s8, -1
+            0xBF8C_C07F, // s_waitcnt lgkmcnt(0)
+            0x4A30_1608, // 12228 v_add_nc_u32 v24, s8, v11: y
+            0x4A34_3008, // v_add_nc_u32 v26, s8, v24: y two steps on
+            0xF000_170A, // image_load v[21:23], [v19,v24], s[24:31]: the light there
+            0x0006_1513,
+            0x0000_0018,
+            0xF000_110A, // image_load v25, [v19,v24], s[16:23]: its ray's id
+            0x0004_1913,
+            0x0000_0018,
+            0xBF8C_3F70, // s_waitcnt vmcnt(0)
+            0x3632_32FF, // v_and_b32 v25, 0x20000000, v25
+            0x2000_0000,
+            0x7D84_3280, // v_cmp_eq_u32 vcc, 0, v25
+            0x022A_2A80, // v_cndmask_b32 v21, 0, v21, vcc
+            0x022C_2C80, // v_cndmask_b32 v22, 0, v22, vcc
+            0x022E_2E80, // v_cndmask_b32 v23, 0, v23, vcc
+            0x8800_0908, // s_or_b32 s0, s8, s9
+            0xBF84_0045, // s_cbranch_scc0 to 0x12380: the middle has no other
+            0xBE80_047E, // s_mov_b64 s[0:1], exec
+            0x7C34_2A80, // v_cmpx_nlg_f32 exec, 0, v21: those with nothing yet
+            0x7C34_2C80, // v_cmpx_nlg_f32 exec, 0, v22
+            0x7C34_2E80, // v_cmpx_nlg_f32 exec, 0, v23
+            0xBF88_000D, // s_cbranch_execz past the two reads and what follows them
+            0xF000_170A, // the same of [v20,v26]
+            0x0006_1514,
+            0x0000_001A,
+            0xF000_110A,
+            0x0004_1914,
+            0x0000_001A,
+            0xBF8C_3F70,
+            0x3632_32FF,
+            0x2000_0000,
+            0x7D84_3280,
+            0x022A_2A80,
+            0x022C_2C80,
+            0x022E_2E80,
+            0xBEFE_0400, // s_mov_b64 exec, s[0:1]
+            0x9300_0908, // s_mul_i32 s0, s8, s9
+            0xBF06_8000, // s_cmp_eq_u32 s0, 0
+            0xBF85_002F, // s_cbranch_scc1 to 0x12380: an edge has no more
+            0xBE80_047E,
+            0x7C34_2A80,
+            0x7C34_2C80,
+            0x7C34_2E80,
+            0xBF88_000D,
+            0xF000_170A, // of [v20,v24]
+            0x0006_1514,
+            0x0000_0018,
+            0xF000_110A,
+            0x0004_1914,
+            0x0000_0018,
+            0xBF8C_3F70,
+            0x3632_32FF,
+            0x2000_0000,
+            0x7D84_3280,
+            0x022A_2A80,
+            0x022C_2C80,
+            0x022E_2E80,
+            0xBEFE_0400,
+            0xBE80_047E,
+            0x7C34_2A80,
+            0x7C34_2C80,
+            0x7C34_2E80,
+            0xBF88_000D,
+            0xF000_170A, // of [v19,v26]
+            0x0006_1513,
+            0x0000_001A,
+            0xF000_110A,
+            0x0004_1913,
+            0x0000_001A,
+            0xBF8C_3F70,
+            0x3632_32FF,
+            0x2000_0000,
+            0x7D84_3280,
+            0x022A_2A80,
+            0x022C_2C80,
+            0x022E_2E80,
+            0xBEFE_0400,
+        ],
+    },
+    // Behind the sum, where the column is not at its end: back for its next texel.
+    Code {
+        len: 78528,
+        fnv: 0x50dd_1599_dd20_8467,
+        from: 0x12460,
+        to: 0x12678,
+        every_host: true,
+        words: &[0xBF82_FF71], // s_branch 0x12228
+    },
     // Full-resolution reflections (temporal resolves and spatial filters) by zeldapkmn,
     // LarpCity #5225. Backported by MarkPorohnja in VODKA #902.
     // The reflections' temporal resolves, the opaque reflections' second temporal resolve
@@ -1139,6 +1267,115 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
         words: &[
             0xD8D8_0D04, // ba4 ds_read_b32 v42, v42 offset:3332 (offset:4)
             0x2A00_002A,
+        ],
+    },
+    // 71883e40620a567a, for reflections without Ray Reconstruction: how far a mean of few rays is trusted.
+    //
+    // A pixel has the mean of the rays of the 5 x 5 texels around it, each weighed by how near its point is, and how far they lie from one
+    // another (v17, and v16 and v18 for the colour). It keeps its history as far as that lies within that spread of the mean. But one ray
+    // alone has no spread, and two or three have a small one by luck: the history went, the pixel showed what this frame's ray happened to
+    // meet, and the next frame another. That is the crawling.
+    //
+    // A mean of few is itself in doubt, and that falls with the root of their number. The number that counts here is the sum of the weights
+    // over the heaviest one, which v47 (no register of the title's code) keeps while they are added up. No spread is below a quarter of the
+    // mean's brightness over that root. For one ray on the same surface, history up to half the mean away from it stays whole, and history of
+    // twice the mean, or none, still goes whole: a lamp that goes on or off is seen at once. With many rays their own spread is above
+    // it, and all is as in the title's code. A pixel without any ray has no number in v47 where its spreads have none either, and goes the
+    // way it did.
+    Code {
+        len: 8512,
+        fnv: 0x425f_4f8e_ab8c_7578,
+        from: 0x69c,
+        to: 0x6a0,
+        every_host: true,
+        words: &[0x7E5E_0280], // v_mov_b32 v47, 0 (a wait)
+    },
+    Code { len: 8512, fnv: 0x425f_4f8e_ab8c_7578, from: 0x870, to: 0x89c, every_host: true, words: A_RAYS_WEIGHT },
+    Code { len: 8512, fnv: 0x425f_4f8e_ab8c_7578, from: 0x940, to: 0x96c, every_host: true, words: A_RAYS_WEIGHT },
+    Code { len: 8512, fnv: 0x425f_4f8e_ab8c_7578, from: 0xa10, to: 0xa3c, every_host: true, words: A_RAYS_WEIGHT },
+    Code { len: 8512, fnv: 0x425f_4f8e_ab8c_7578, from: 0xae0, to: 0xb0c, every_host: true, words: A_RAYS_WEIGHT },
+    // The fifth ray of a column, in other registers.
+    Code {
+        len: 8512,
+        fnv: 0x425f_4f8e_ab8c_7578,
+        from: 0xbac,
+        to: 0xbdc,
+        every_host: true,
+        words: &[
+            0xCC0F_0226, // v_pk_add_f16 v38, v42, -v38
+            0x5802_4D2A,
+            0x0E54_5128, // v_mul_legacy_f32 v42, v40, v40
+            0xCC10_0026, // v_pk_mul_f16 v38, v38, v38
+            0x1802_4D26,
+            0x644C_4CF9, // v_add_f16 v38, v38, v38 src1_sel:WORD_1
+            0x0506_0626,
+            0xD74B_0026, // v_fma_f16 v38, v38, 5.0, 1.0
+            0x03C9_FF26,
+            0x0000_4500,
+            0x7E4C_A926, // v_rcp_f16 v38, v38
+            0x725E_5F26, // v_max_f16 v47, v38, v47
+        ],
+    },
+    Code {
+        len: 8512,
+        fnv: 0x425f_4f8e_ab8c_7578,
+        from: 0xc64,
+        to: 0xc68,
+        every_host: true,
+        words: &[0x7E5E_172F], // v_cvt_f32_f16 v47, v47 (a wait)
+    },
+    Code {
+        len: 8512,
+        fnv: 0x425f_4f8e_ab8c_7578,
+        from: 0xd18,
+        to: 0xd1c,
+        every_host: true,
+        words: &[0x105E_4F2F], // v_mul_f32 v47, v47, v39 (a wait): over the sum of the weights
+    },
+    // How much of the history stays, with the spreads made no smaller than the doubt first. The title's test is
+    // `1 - (d - k * spread) / (k * spread)`, d the distance and k its surface's part; `2 - d / (k * spread)` is the same and leaves the room.
+    Code {
+        len: 8512,
+        fnv: 0x425f_4f8e_ab8c_7578,
+        from: 0x1c00,
+        to: 0x1c8c,
+        every_host: true,
+        words: &[
+            0x7E5E_672F, // v_sqrt_f32 v47, v47
+            0x105E_5F0B, // v_mul_f32 v47, v11, v47
+            0x105E_5EFF, // v_mul_f32 v47, 0.25, v47: the doubt
+            0x3E80_0000,
+            0x2022_5F11, // v_max_f32 v17, v17, v47
+            0x2020_5F10, // v_max_f32 v16, v16, v47
+            0x2024_5F12, // v_max_f32 v18, v18, v47
+            0xCC20_0016, // v_fma_mix_f32 v22, sel_lo(v30), 1.0, 1.0: k
+            0x0BC9_E51E,
+            0x0E2C_2316, // v_mul_legacy_f32 v22, v22, v17
+            0x7E2C_5516, // v_rcp_f32 v22, v22
+            0x082A_1719, // v_sub_f32 v21, v25, v11: d
+            0xF420_011C, // s_buffer_load_dword s4, s[56:59], 0xa0 (from here on the title's, but the one marked)
+            0xFA00_00A0,
+            0x220C_0C0C, // v_min_i32 v6, s12, v6
+            0x080E_0307, // v_sub_f32 v7, v7, v1
+            0x4A14_0CC1, // v_add_nc_u32 v10, -1, v6
+            0x5602_0EFF, // v_fmac_f32 v1, 0.9, v7
+            0x3F66_6666,
+            0xD51A_000A, // v_lshlrev_b32 v10, v10, 1
+            0x0001_030A,
+            0x2214_140C, // v_min_i32 v10, s12, v10
+            0xBF8C_C07F, // s_waitcnt lgkmcnt(0)
+            0xBF06_8004, // s_cmp_eq_u32 s4, 0
+            0x7E14_0B0A, // v_cvt_f32_i32 v10, v10
+            0x7E14_570A, // v_rcp_iflag_f32 v10, v10
+            0x0814_14F2, // v_sub_f32 v10, 1.0, v10
+            0xD501_0017, // v_cndmask_b32 v23, 0.98, v10, s[6:7]
+            0x001A_14FF,
+            0x3F7A_E148,
+            0xD540_810A, // v_mad_legacy_f32 v10, -|v21|, v22, 2.0 clamp (ours)
+            0x23D2_2D15,
+            0x0E2A_2F0A, // v_mul_legacy_f32 v21, v10, v23
+            0x200E_2AFF, // v_max_f32 v7, 0.25, v21
+            0x3E80_0000,
         ],
     },
     // 34992f2b65a789a5: the fill's (x, y).
@@ -2420,29 +2657,84 @@ const POPS_NOTHING_TO_WAIT_FOR: &[u32] = &[
         every_host: true,
         words: &[0xD54B_0012, 0x0BD2_2517], // v_fma_f32 v18, v23, v18, 2.0 mul:2
     },
-    // The power cables of the main picture keep all of their pixels.
+    // The indirect light, for a point whose probes all face elsewhere (4078fdca31351a73).
     //
-    // The title draws a thin cable wider than it is, and its pixel programs take away the pixels that are too many by a noise that is
-    // another in every frame: one goes when the noise (v4) is above its share of cable (v7). The title's own filter over the frames makes a
-    // thin line of what is left; an upscaler makes a frayed rope of it. Above itself the noise never is, so none goes; the width stays the
-    // title's. By underlight3d (Mandy, commit f6e329b8, after WingVIn 0.1.17, GPL-3.0-or-later).
-    // Of straight pieces (d42a2d8a9d2c954a):
+    // It lights a point by four probes around it, each by how near it is, how alike its depth is and how it faces. The first two never come
+    // to nought. The third is `20 * (cosine - 0.95)`, held between 0 and 1: nought from 18 degrees on. Where all four face elsewhere (glass
+    // behind slats, narrow pieces) nothing is left of them, and if the program's second search finds none either the point is black, in
+    // squares of 8 pixels.
+    //
+    // Here the third has a floor, `5e-5 * (cosine + 1)`: 1e-4, as the other two have, for a probe that faces as the point does, less the more
+    // it is turned away, nothing for one that faces the other way. So among probes that are all wrong the least wrong one counts most, and
+    // the light from behind a wall does not come in; one that faces as it should counts ten thousand times as much as any floor. The second
+    // search is for points whose four weights together are below 0.01: four floors are, so it still goes first.
+    //
+    // The room for the floor's four words is that of two products (the cosine is divided by the length once, not the direction three times
+    // before it), of a second wait (the first one waits for both) and of a nop. v18 held one of those products and nothing reads it after.
     Code {
-        len: 2240,
-        fnv: 0x9843_5f7c_a605_b139,
-        from: 0x9c,
-        to: 0xa0,
+        len: 3712,
+        fnv: 0x8cb5_dcab_cad6_1f24,
+        from: 0x690,
+        to: 0x700,
         every_host: true,
-        words: &[0x7C28_0904], // v_cmpx_gt_f32 v4, v4 (v7 in the title's code)
+        words: &[
+            0xBF8C_3F70, // s_waitcnt vmcnt(0)
+            0x5626_090E, // v_fmac_f32 v19, v14, v4: from the probe to the point
+            0x562E_0B0E, // v_fmac_f32 v23, v14, v5
+            0x5622_070E, // v_fmac_f32 v17, v14, v3
+            0x0E28_2713, // v_mul_legacy_f32 v20, v19, v19
+            0x5628_2F17, // v_fmac_f32 v20, v23, v23
+            0x5628_2311, // v_fmac_f32 v20, v17, v17
+            0x7E28_5D14, // v_rsq_f32 v20, v20
+            0x0E26_0913, // v_mul_legacy_f32 v19, v19, v4
+            0x5626_0B17, // v_fmac_f32 v19, v23, v5
+            0x5626_0711, // v_fmac_f32 v19, v17, v3
+            0x0E26_2913, // v_mul_legacy_f32 v19, v19, v20: the cosine
+            0x0622_26FF, // v_add_f32 v17, -0.95, v19
+            0xBF73_3333,
+            0xD507_8010, // v_mul_legacy_f32 v16, 20.0, v17 clamp
+            0x0002_22FF,
+            0x419F_FFFE,
+            0xD54B_0011, // v_fma_f32 v17, 5e-5, v19, 5e-5: the floor
+            0x03FE_26FF,
+            0x3851_B717,
+            0x2020_2111, // v_max_f32 v16, v17, v16
+            0x0E22_210F, // v_mul_legacy_f32 v17, v15, v16: with the other two, and into the sums
+            0x560C_210F, // v_fmac_f32 v6, v15, v16
+            0x5604_210F, // v_fmac_f32 v2, v15, v16
+            0x560E_1D11, // v_fmac_f32 v7, v17, v14
+            0x5610_1B11, // v_fmac_f32 v8, v17, v13
+            0x5612_1911, // v_fmac_f32 v9, v17, v12
+            0x5614_1711, // v_fmac_f32 v10, v17, v11
+        ],
     },
-    // Rounded by the card (ff25dd14b2e3c94b):
+    // The power cables in the sun's shadow maps, their three programs: the title's upper limit on
+    // a cable's radius there (2 cm) becomes a lower one (3 cm), so that a point of a far map does
+    // not miss the cable and leave a gap in its shadow. Same registers, same eight bytes. The
+    // cables one sees and their shadows by lamps are other programs.
     Code {
-        len: 2240,
-        fnv: 0x3391_05b6_bb65_7ffe,
-        from: 0x9c,
-        to: 0xa0,
+        len: 1856,
+        fnv: 0xb123_78ff_e9f0_4728,
+        from: 0x460,
+        to: 0x468,
         every_host: true,
-        words: &[0x7C28_0904],
+        words: &[0x200A_0AFF, 0x3CF5_C28F], // v_max_f32 v5, 0.03, v5 (was: v_min_f32 v5, 0.02, v5)
+    },
+    Code {
+        len: 3648,
+        fnv: 0x3387_be80_88dd_650d,
+        from: 0x464,
+        to: 0x46c,
+        every_host: true,
+        words: &[0x201E_08FF, 0x3CF5_C28F], // v_max_f32 v15, 0.03, v4 (was: v_min_f32 v15, 0.02, v4)
+    },
+    Code {
+        len: 3648,
+        fnv: 0x29ee_ed3d_a617_c470,
+        from: 0x464,
+        to: 0x46c,
+        every_host: true,
+        words: &[0x201E_08FF, 0x3CF5_C28F], // the same
     },
 ]
 }

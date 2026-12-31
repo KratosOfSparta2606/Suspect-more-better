@@ -204,6 +204,11 @@ compiles each source with a `.views` file once more into `no-rays/`, with `no_ra
 for `RayQuery` whose rays all miss, and no structure bound. Such a host runs that one. A source needs nothing
 for it, but may only use the query's functions that file has.
 
+The native renderer's pack has those that look behind a ray for the leaf it met (`sun_uv_alpha.hlsli`,
+`trace_shadow_rays.hlsli`) once more with `one_view.hlsli` in front, for RX 7000 cards that are asked to. Such a
+source reads a view of a lane's own at once, `heap_...(NonUniformResourceIndex(slot)).Load(at)`, or keeps it as a
+`LANE_RAW` or `LANE_PICTURE` (`view_heap_layout.hlsli`); it may only use the functions that file has.
+
 A host ray query traces `t<248+k> space1` (`k` 0 to 3), a root SRV the host binds at each dispatch to the host
 top level of one of the title's structure views (`crate::rt`; a view with no host structure gets an empty top
 level, a miss). The translation declares it only for a program listed in `crates/darner-shader/src/emit/sites.rs`

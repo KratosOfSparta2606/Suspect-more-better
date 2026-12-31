@@ -91,8 +91,9 @@ pub use imp::*;
 #[cfg(not(test))]
 mod imp {
 use super::{AtomicPair, share_latched};
+use crate::regain::Regain;
 use core::ffi::c_void;
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 
 const HEADING_GET: usize = 0x0422_C810;
 const PITCH_GET: usize = 0x0422_C950;
@@ -132,12 +133,10 @@ static GET_RAW: AtomicUsize = AtomicUsize::new(0);
 /// Dedicated `HWND_MESSAGE` raw-input thread state:
 /// 0 = not started, 1 = starting, 2 = active, 3 = failed (main-window fallback).
 static RAW_THREAD_STATE: AtomicU8 = AtomicU8::new(0);
-static RAW_THREAD_HWND: AtomicIsize = AtomicIsize::new(0);
 static RAW_FOCUSED: AtomicBool = AtomicBool::new(false);
 static RAW_THREAD_EVENTS: AtomicI32 = AtomicI32::new(0);
-static REREGISTER_ATTEMPTS: AtomicU32 = AtomicU32::new(0);
-static LAST_REREGISTER_MS: AtomicU64 = AtomicU64::new(0);
-const WM_APP_REREGISTER: u32 = host::os::WM_APP + 1;
+/// How often the thread looks whether the mouse still comes to it.
+const RAW_OWNER_CHECK_MS: u32 = 1000;
 
 pub const WM_INPUT: u32 = 0x00FF;
 const RID_INPUT: u32 = 0x1000_0003;
@@ -166,10 +165,6 @@ unsafe extern "system" fn raw_wndproc(hwnd: host::os::Hwnd, msg: u32, wparam: us
         }
         // Win32 requires DefWindowProcW on WM_INPUT so the system releases the input buffer.
         return host::os::def_window_proc(hwnd, msg, wparam, lparam);
-    }
-    if msg == WM_APP_REREGISTER {
-        let _ = host::os::register_raw_mouse_input(hwnd, host::os::RIDEV_INPUTSINK);
-        return 0;
     }
     host::os::def_window_proc(hwnd, msg, wparam, lparam)
 }
@@ -211,8 +206,14 @@ unsafe extern "system" fn raw_input_thread_main(_param: usize) -> u32 {
         RAW_THREAD_STATE.store(3, Ordering::Release);
         return 3;
     }
-    RAW_THREAD_HWND.store(hwnd as isize, Ordering::Release);
+    let switch = host::sys::env_var("SUSPECT_NATIVE_MOUSE_RAW_THREAD").map(|v| alloc::string::String::from_utf16_lossy(&v));
+    if crate::regain::wanted(switch.as_deref()) {
+        let _ = host::os::set_timer(hwnd, 1, RAW_OWNER_CHECK_MS);
+    } else {
+        host::suspect::says("MOUSE the raw mouse input is not taken back from another component (SUSPECT_NATIVE_MOUSE_RAW_THREAD=0)");
+    }
     RAW_THREAD_STATE.store(2, Ordering::Release);
+    let mut regain = Regain::NEW;
     let mut msg = host::os::Msg {
         hwnd: core::ptr::null_mut(),
         message: 0,
@@ -223,11 +224,31 @@ unsafe extern "system" fn raw_input_thread_main(_param: usize) -> u32 {
         pt_y: 0,
     };
     while host::os::get_message_w(&mut msg, hwnd) > 0 {
-        host::os::dispatch_message_w(&msg);
+        if msg.message == host::os::WM_TIMER {
+            take_back(hwnd, &mut regain);
+        } else {
+            host::os::dispatch_message_w(&msg);
+        }
     }
-    RAW_THREAD_HWND.store(0, Ordering::Release);
     RAW_THREAD_STATE.store(3, Ordering::Release);
     0
+}
+
+/// Takes the raw mouse input back when an overlay (or another component of the process) registered it for itself since.
+fn take_back(hwnd: host::os::Hwnd, regain: &mut Regain) {
+    let Some(target) = host::os::raw_mouse_target() else { return };
+    let front = RAW_FOCUSED.load(Ordering::Relaxed) && !host::suspect::held_out();
+    if !regain.due(front, target == hwnd as usize, host::sys::now_ms()) {
+        return;
+    }
+    let taken = host::os::register_raw_mouse_input(hwnd, host::os::RIDEV_INPUTSINK);
+    if !regain.disputed() {
+        host::suspect::says(if taken {
+            "MOUSE another component had the raw mouse input: taken back"
+        } else {
+            "MOUSE another component has the raw mouse input, and it could not be taken back"
+        });
+    }
 }
 
 /// Spawns the dedicated `HWND_MESSAGE` raw-input thread once so mouse `WM_INPUT` is drained
@@ -247,26 +268,12 @@ pub fn start_raw_input_thread() {
 
 /// Called from the game window subclass if `WM_INPUT` arrives on the main window instead of the
 /// dedicated thread (fallback, or if a host re-registered raw mouse input on the game window).
-/// Processes the event immediately and asks the dedicated thread to reclaim raw input (rate-limited).
+/// The dedicated thread takes raw input back by itself ([`take_back`]), unless it is switched off.
 pub fn on_main_window_raw_input(lparam: isize) {
     if host::suspect::held_out() {
         return;
     }
     on_raw_input(lparam);
-    if RAW_THREAD_STATE.load(Ordering::Acquire) == 2 && RAW_FOCUSED.load(Ordering::Relaxed) {
-        let now = host::sys::now_ms();
-        let prev = LAST_REREGISTER_MS.load(Ordering::Relaxed);
-        let attempts = REREGISTER_ATTEMPTS.load(Ordering::Relaxed);
-        if attempts < 4 && now.saturating_sub(prev) >= 1000 {
-            if LAST_REREGISTER_MS.compare_exchange(prev, now, Ordering::AcqRel, Ordering::Relaxed).is_ok() {
-                REREGISTER_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
-                let raw_hwnd = RAW_THREAD_HWND.load(Ordering::Acquire) as host::os::Hwnd;
-                if !raw_hwnd.is_null() {
-                    let _ = host::os::post_message_w(raw_hwnd, WM_APP_REREGISTER, 0, 0);
-                }
-            }
-        }
-    }
 }
 
 /// Finds `GetRawInputData`. Returns how (for the log).

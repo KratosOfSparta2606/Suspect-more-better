@@ -51,6 +51,18 @@ pub(crate) fn others_hold(gigabytes: &str) {
     lasting_notice(i18n::text("card.others.head"), i18n::format("card.others.text", &[&gigabytes]));
 }
 
+/// The card was lost lately, and this start is slower for what it writes down of it.
+pub(crate) fn slower_after_loss() {
+    use f1::i18n;
+    lasting_notice(i18n::text("card.lost.head"), i18n::text("card.lost.text"));
+}
+
+/// The driver crashed in the game before this one, and so many pipelines are left out for that from now on.
+pub(crate) fn left_out(pipelines: usize) {
+    use f1::i18n;
+    lasting_notice(i18n::text("card.crashed.head"), i18n::format("card.crashed.text", &[&pipelines]));
+}
+
 /// A panel as it lies over a picture.
 pub(crate) struct Pane {
     /// Its upper left corner in the picture.
@@ -586,8 +598,11 @@ impl Panels {
             self.next = Some(now + Self::FIGURES);
             let more = figures >= overlay::MEDIUM;
             let mut numbers = Figures::of_frames(&render::frames::last_minute());
-            numbers.shown = render::frames::with_generated();
+            // (Both of the same second. Once whoever makes them has stopped, the figures are the engine's own again.)
+            let made = render::frames::pictures().filter(|_| render::generate::to_a_frame() > 0);
+            numbers.shown = made.map(|[all, times]| figures::Shown { all, times, supposed: render::streamline::supposed() });
             numbers.less = render::streamline::less();
+            numbers.rests = render::streamline::rests();
             if more || limits {
                 self.load.get_or_insert_with(Load::default).fill(&mut numbers, now);
             }

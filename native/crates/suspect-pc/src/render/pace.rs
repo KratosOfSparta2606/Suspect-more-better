@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 
 /// What a wait of the engine's is for: that one counts its frames.
 const FRAME: u32 = 0;
+/// And that one the turn of the screen's picture, before each present.
+const TURN: u32 = 2;
 /// The engine begins its frame although the wait's time was up.
 const BEGINS_ANYWAY: u32 = 2;
 /// The shortest frame the engine asks for.
@@ -69,6 +71,11 @@ impl Clock {
         // for a wait that only looks.)
         if limit >= left && tick > last + 1 { (tick - 1, Duration::ZERO) } else { (tick, left) }
     }
+
+    /// When a tick is, or was.
+    fn at(&self, tick: u64) -> Instant {
+        self.since + self.every * tick.saturating_sub(self.first) as u32
+    }
 }
 
 /// See the module.
@@ -108,7 +115,7 @@ impl Pace {
     pub(super) fn wait(&self, event: u32, milliseconds: u32, how: u32) -> (bool, Option<u64>) {
         let place = (event as usize).min(2);
         let limit = Duration::from_millis(milliseconds.into());
-        let (tick, left, every) = {
+        let (now, tick, left, every, at) = {
             let mut c = self.clock();
             let now = Instant::now();
             // (The player may have changed it.)
@@ -117,11 +124,17 @@ impl Pace {
                 c.set(every, now);
             }
             let (tick, left) = c.next(place, limit, now);
-            (tick, left, every)
+            (now, tick, left, every, c.at(tick))
         };
         let came = left <= limit;
         let slept = left.min(limit);
+        if came && event == TURN {
+            super::lead::turns(super::reflex::frame(), now, at, every);
+        }
         sleep(slept);
+        if event == TURN && !slept.is_zero() {
+            super::lead::held();
+        }
         if came {
             let mut c = self.clock();
             c.last[place] = c.last[place].max(tick);
@@ -196,6 +209,7 @@ mod tests {
         assert_eq!(c.next(2, ever, start + 12 * MS), (2, 8 * MS));
         // Late by more than a tick: over at once, on the tick that passed; and then in step again.
         assert_eq!(c.next(2, ever, start + 34 * MS), (3, Duration::ZERO));
+        assert_eq!(c.at(3), start + 30 * MS, "when that was, and not when somebody asked");
         c.last[2] = 3;
         assert_eq!(c.next(2, ever, start + 34 * MS), (4, 6 * MS));
         // One that only looks finds nothing unless the tick is that near.
@@ -203,6 +217,7 @@ mod tests {
         // Frames of another length count on from the last tick.
         c.set(20 * MS, start + 50 * MS);
         assert_eq!(c.next(2, ever, start + 55 * MS), (4, 15 * MS));
+        assert_eq!(c.at(4), start + 70 * MS);
         assert_eq!(c.next(0, ever, start + 55 * MS), (3, Duration::ZERO));
     }
 

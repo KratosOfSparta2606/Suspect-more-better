@@ -37,9 +37,15 @@ pub struct Card {
     pub amd: bool,
     /// AMD's cards of the RX 6000 kind ([`is_rdna2`]), whose driver wants other care than the later ones' (`emit::set_radeon`).
     pub rdna2: bool,
-    /// One of those whose programs let every lane go on past a kill, as the later cards' do (`SUSPECT_NATIVE_KILLS_GO_ON=1`), or a later one under Wine,
+    /// Those of the RX 7000 kind ([`is_rdna3`]): programs like the later ones', in a pack of their own.
+    pub rdna3: bool,
+    /// An RX 6000 card whose programs let every lane go on past a kill, as the later cards' do (`SUSPECT_NATIVE_KILLS_GO_ON`), or a later one under Wine,
     /// where those of glass do too (`emit::Radeon::LaterGoingOn`).
     pub going_on: bool,
+    /// One of AMD's whose programs get the clean-up stage NVIDIA's have (`emit::set_radeon_clean`, `SUSPECT_NATIVE_RADEON_CLEAN=1`).
+    pub clean: bool,
+    /// An RX 7000 card whose waves open one view at a time where each lane has its own (`emit::set_radeon_one_view`, `SUSPECT_NATIVE_RADEON_ONE_VIEW=1`).
+    pub one_view: bool,
     /// One of Intel's with Intel's own driver (`emit::set_intel`): not under Wine.
     pub intel: bool,
     /// The most lanes of a wave.
@@ -48,6 +54,8 @@ pub struct Card {
     pub rays: bool,
     /// What is tried on AMD's cards ([`tries`]); 0 on every other.
     pub tries: u8,
+    /// What is tried of the picture, on any card ([`touches`]).
+    pub touches: u8,
 }
 
 /// What this file tries beside `emit::TRIES`, as [`TRY_FOG`]: the light of lamps in fog counts exactly too ([`exact`]).
@@ -59,36 +67,63 @@ const _: () = assert!(emit::TRIES.len() < 8);
 /// What `SUSPECT_NATIVE_RADEON_TRY` asks for on a card of AMD's (`emit::TRIES` and [`FOG`], with commas between them, or `all`). Unset: nothing. It
 /// is part of the word for the card, so with other tries the pack is made again.
 pub fn tries(asked: Option<&str>) -> u8 {
+    named(asked, emit::TRIES) | if named(asked, &[FOG]) != 0 { TRY_FOG } else { 0 }
+}
+
+/// What `SUSPECT_NATIVE_PICTURE_TRY` asks for on any card (`emit::TOUCHES`, said the same way). Unset: nothing. It is part of the word too.
+pub fn touches(asked: Option<&str>) -> u8 {
+    named(asked, emit::TOUCHES)
+}
+
+/// A bit for each of `names` that is asked for.
+fn named(asked: Option<&str>, names: &[&str]) -> u8 {
     let asked: Vec<&str> = asked.unwrap_or_default().split(',').map(str::trim).collect();
     let is = |name: &str| asked.contains(&name) || asked.contains(&"all");
-    (0..emit::TRIES.len()).filter(|&i| is(emit::TRIES[i])).map(|i| 1 << i).sum::<u8>() | if is(FOG) { TRY_FOG } else { 0 }
+    (0..names.len()).filter(|&i| is(names[i])).map(|i| 1 << i).sum::<u8>()
 }
 
 /// The end of the word for a card without rays.
 const NO_RAYS: &str = "-without-rays";
-/// What stands behind the lanes of AMD's, by [`Card::rdna2`]. (Programs made before there were two kinds had nothing there: they are made again.)
+/// What stands behind the lanes of AMD's, by [`Card::rdna2`] and [`Card::rdna3`]. (Programs made before there were two kinds had nothing there: they
+/// are made again. Those of RX 7000 cards were [`LATER`] ones until 3.3.0.)
 const RDNA2: &str = "-rdna2";
+const RDNA3: &str = "-rdna3";
 const LATER: &str = "-later";
-/// Behind [`RDNA2`] or [`LATER`], by [`Card::going_on`].
+/// Behind one of those, by [`Card::going_on`], [`Card::clean`] and [`Card::one_view`], in this order.
 const GOING_ON: &str = "-going-on";
+const CLEAN: &str = "-clean";
+const ONE_VIEW: &str = "-one-view";
 /// What stands behind that where something is tried, and [`Card::tries`].
 const TRIES: &str = "-try";
+/// Behind that, on any card, and [`Card::touches`].
+const TOUCHES: &str = "-touch";
 
 /// Whether AMD's card with this number is of the RX 6000 kind, those inside a processor among them. (0x73f0 lies between them and is a later one.)
 pub fn is_rdna2(device: u32) -> bool {
     device != 0x73f0 && matches!(device, 0x73a0..=0x73ff | 0x7420..=0x743f | 0x163f | 0x1435 | 0x1681 | 0x164e | 0x13c0 | 0x1506)
 }
 
+/// Whether AMD's card with this number is of the RX 7000 kind, those inside a processor among them: the numbers the renderer goes by
+/// (`native/`'s `render/card.rs`, `rdna3`). One nobody knows is with the later ones.
+pub fn is_rdna3(device: u32) -> bool {
+    matches!(device, 0x73f0 | 0x7440..=0x749f | 0x1114 | 0x150e | 0x1586 | 0x15bf | 0x15c8 | 0x164f | 0x1900..=0x1902)
+}
+
 impl std::fmt::Display for Card {
-    /// One word, for the name of a file: `nvidia-32`, `amd-64-rdna2`, `intel-32`. (Intel's were `other` until there was care for them, and are made
-    /// again.)
+    /// One word, for the name of a file: `nvidia-32`, `amd-64-rdna2-going-on`, `intel-32`. (Intel's were `other` until there was care for them, and are
+    /// made again.)
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let maker = if self.nvidia { "nvidia" } else if self.amd { "amd" } else if self.intel { "intel" } else { "other" };
-        let kind = if !self.amd { "" } else if self.rdna2 { RDNA2 } else { LATER };
-        let on = if self.going_on { GOING_ON } else { "" };
-        write!(f, "{maker}-{}{kind}{on}", self.lanes)?;
+        let kind = if !self.amd { "" } else if self.rdna2 { RDNA2 } else if self.rdna3 { RDNA3 } else { LATER };
+        write!(f, "{maker}-{}{kind}", self.lanes)?;
+        for (is, said) in [(self.going_on, GOING_ON), (self.clean, CLEAN), (self.one_view, ONE_VIEW)] {
+            f.write_str(if is { said } else { "" })?;
+        }
         if self.tries != 0 {
             write!(f, "{TRIES}{}", self.tries)?;
+        }
+        if self.touches != 0 {
+            write!(f, "{TOUCHES}{}", self.touches)?;
         }
         f.write_str(if self.rays { "" } else { NO_RAYS })
     }
@@ -99,19 +134,28 @@ impl std::str::FromStr for Card {
 
     fn from_str(word: &str) -> Result<Self, ()> {
         let (word, rays) = word.strip_suffix(NO_RAYS).map_or((word, true), |word| (word, false));
+        let (word, touches) = match word.split_once(TOUCHES) {
+            Some((word, touches)) => (word, touches.parse().map_err(|_| ())?),
+            None => (word, 0),
+        };
         let (word, tries) = match word.split_once(TRIES) {
             Some((word, tries)) => (word, tries.parse().map_err(|_| ())?),
             None => (word, 0),
         };
+        let (word, one_view) = word.strip_suffix(ONE_VIEW).map_or((word, false), |word| (word, true));
+        let (word, clean) = word.strip_suffix(CLEAN).map_or((word, false), |word| (word, true));
         let (word, going_on) = word.strip_suffix(GOING_ON).map_or((word, false), |word| (word, true));
         let (word, rdna2) = word.strip_suffix(RDNA2).map_or((word, false), |word| (word, true));
+        let (word, rdna3) = word.strip_suffix(RDNA3).map_or((word, false), |word| (word, true));
         let (word, later) = word.strip_suffix(LATER).map_or((word, false), |word| (word, true));
         let (maker, lanes) = word.split_once('-').ok_or(())?;
-        if (maker == "amd") != (rdna2 || later) || rdna2 && later || going_on && maker != "amd" || tries != 0 && maker != "amd" {
+        let amd = maker == "amd";
+        let kinds = [rdna2, rdna3, later].into_iter().filter(|&is| is).count();
+        if kinds != usize::from(amd) || !amd && (going_on || clean || tries != 0) || one_view && !rdna3 {
             return Err(());
         }
         let lanes = lanes.parse().map_err(|_| ())?;
-        let card = Self { nvidia: maker == "nvidia", amd: maker == "amd", rdna2, going_on, intel: maker == "intel", lanes, rays, tries };
+        let card = Self { nvidia: maker == "nvidia", amd, rdna2, rdna3, going_on, clean, one_view, intel: maker == "intel", lanes, rays, tries, touches };
         matches!(maker, "nvidia" | "amd" | "intel" | "other").then_some(card).ok_or(())
     }
 }
@@ -228,13 +272,16 @@ pub fn set_card(card: Card) {
         (false, false) => emit::Radeon::Later,
         (false, true) => emit::Radeon::LaterGoingOn,
     }));
+    emit::set_radeon_clean(card.amd && card.clean);
+    emit::set_radeon_one_view(card.amd && card.one_view);
     emit::set_radeon_tries(if card.amd { card.tries & !TRY_FOG } else { 0 });
     TRIES_FOG.store(card.amd && card.tries & TRY_FOG != 0, Relaxed);
+    emit::set_touches(card.touches);
     emit::set_intel(card.intel);
     // (Intel's Arc A series has none, and refused two programs in five for asking.)
     emit::set_host_sparing_barycentrics(!card.nvidia && !card.amd);
     emit::set_host_max_wave(card.lanes);
-    // (Compared with a ready pack's on this kind of card alone.)
+    // (Compared with a ready pack's on this kind of card alone. AMD's have at most its clean-up: `emit::set_radeon_clean`.)
     emit::set_lean(card.nvidia);
     // (Without them such a card refuses a program that has one, whatever else that does.)
     emit::set_host_ray_queries(card.rays);
@@ -314,24 +361,6 @@ const AGREED: [u64; 5] =
 /// and it goes 4,294,967,295 rounds. No card gets through with that. (`emit::with_first_bits_of_nothing`: none then, and there is nothing to do.)
 const ROUNDS: [u64; 2] = [0x8bb2_72e7_63f7_6148, 0x91ca_f91c_fd11_d512];
 
-/// The programs that write and read the lists of lighting tiles, whose word has room for wider pictures now (the converter's own rules:
-/// `by_hash/code.rs`, "Lighting tiles"). All or none: a list of the one kind means nothing to a program of the other.
-const TILES: [u64; 34] = [
-    0x1250_dc06_56b3_c091, 0x1782_9ac7_1aab_4e8d, 0x191e_caed_66ee_a3b1, 0x1d44_a723_bdeb_bf27, 0x20b7_8ee1_2ecd_b57d, 0x2219_25bf_9ed4_e06e,
-    0x22f3_f0f7_4693_bff9, 0x240c_b516_c1af_0bc3, 0x31d7_0320_7b51_549a, 0x466e_c41d_3f9d_24c0, 0x4e9b_58cc_637d_9272, 0x534b_3645_dd34_4ab2,
-    0x56f3_bf2d_9388_e5a7, 0x65de_113e_23fa_4fdd, 0x693d_1d78_7d4a_22eb, 0x7ec1_22fc_9eed_f367, 0x804b_342c_b4b9_d1e9, 0x8137_8347_8ebb_80e6,
-    0x922e_1d0e_e1e1_9a85, 0xa1b2_0bc4_7e3c_9597, 0xa41f_0b55_3a07_e79d, 0xab54_55fc_6abb_804f, 0xabd7_a221_0689_8c66, 0xafee_a48b_bb99_13ad,
-    0xb4b0_4272_3270_7598, 0xb8f3_f797_9d6b_bc50, 0xbe6c_e5d8_49d5_1127, 0xce79_e9eb_a7ae_0348, 0xd7db_5773_1ada_919b, 0xe8c9_6235_8d86_2e3f,
-    0xf133_e35e_fed2_a48a, 0xfa0b_d10a_35bf_ef3c, 0xfb51_5ca9_5d69_4c18, 0xffd9_788b_a9fe_c033,
-];
-
-/// The program that writes the light grid, by the view's true size now (the converter's own rules: `by_hash/code.rs`, "Light grid").
-const GRID: u64 = 0x5ad3_a82b_1c3c_c63a;
-
-/// Programs with a rule of their own in Suspect Native (`by_hash/code.rs`): the two of the dark squares in sunlight, and the sun's shadow by rays,
-/// which leaves out what its cascade does not show. (The two of the lamps' shadow mask that are translated are among [`COUNTS`].)
-const RULED: [u64; 3] = [0x2f03_a2df_1050_3cef, 0x6298_cb5b_feb3_8e94, 0x9991_e29f_eaa2_6e3e];
-
 /// Programs of groups of one wave, some of whose lanes write in the group's memory what the others need where they come together again, with
 /// nothing between that says they see it (`emit::with_fenced_lds`). The lamps' shadow masks in tiles of 8 x 8 (one lane says whose shade the tile
 /// has: the usual ones, with the hair looked up in the picture, without hair, for traced shadows, the trace in the picture alone); the fog's volume; the
@@ -343,15 +372,6 @@ const FENCED: [u64; 15] = [
     0xdc25_b96c_7c93_b19e, 0xf3b2_feef_e387_1e15, 0x01d0_c7a8_cab9_15bd, 0x39f0_e9ae_b156_a61c, 0x4946_0c1d_1b5f_afa0, 0x66d8_f8f6_a74f_eddb,
     0x7f61_193d_2c0e_5f22, 0xb9fd_4302_3ccb_ee2e, 0xf8dc_520b_a59c_d5ce,
 ];
-
-/// The pixel programs that discard at the loops' limit alone, as they were found in an NVIDIA card's pack. That discard kept the word from them
-/// that the depth may be tested first; it does no more (`emit`, `lean_writes_outputs_alone`). One that is not named here is as it was, and right.
-static STOPS: [u64; 674] = include!("stops.rs");
-
-/// The programs that choose the far trees and plants, whose halves wait for each other before a group is taken off the count (the
-/// converter's own rules: `by_hash/code.rs`, "The far trees and plants").
-const PLANTS: [u64; 6] =
-    [0x1c4b_3c05_47e3_e6fa, 0x651c_3e09_4924_61e5, 0x038b_dace_6570_bb21, 0x508b_d37c_5156_bbe2, 0xa808_75c4_2562_d595, 0x6798_8243_e32a_d516];
 
 /// The program that lights what a ray hits, whose glass is clear or solid by the level its texture is read at (`emit::with_samplers_for_rays`).
 const GLASS: u64 = 0x2302_56e2_0bfd_61ab;
@@ -371,25 +391,20 @@ const PATTERNS: [u64; 55] = [
     0xfef1_fe8b_e5ec_c566,
 ];
 
-/// The program that evens out the shadows' tiles, whose loop has the bound of its array now (the converter's own rule: `emit/tile_balance.rs`).
-const BALANCE: u64 = 0x7b2c_3c1d_b229_8f44;
-
-/// The first look back of the reflections in glass, where a group with little glass is read whole (the converter's own rules: `by_hash/code.rs`).
-const PANES: u64 = 0x3499_2f2b_65a7_89a5;
-
-/// Three that come out otherwise since a subnormal constant proves nothing about a sum (`emit/bitcode/opt/lean.rs`): found by comparing whole packs.
-const SUBNORMAL: [u64; 3] = [0x7421_5959_5de9_348f, 0xb732_4d93_c0a2_2cfd, 0xe9cd_8f41_b9ec_3aa5];
-
 /// On AMD's cards: the pixel programs that open a texture by a place of 16 bits, the paint of weapons with a pattern among them
 /// (`emit/bitcode/opt/more.rs`, `views_of_the_first_lane`). Named by Victory Bogdy (commit 545b6df, GPL-3.0-or-later).
 const SHORT_PLACES: [u64; 3] = [0x0125_0e3b_d6a6_fb99, 0x0c99_5954_a349_7528, 0x1ab9_a55b_284f_f72c];
 
-/// The first pass over the opaque surfaces' reflections, in two forms, with twice the rays (the converter's own rules: `by_hash/code.rs`).
-const RAYS: [u64; 2] = [0x6338_1c32_50b2_87fa, 0xff6f_df23_ce0b_9048];
-
-/// The power cables of the main picture, of straight pieces and rounded by the card, which keep all of their pixels (the converter's own rules:
-/// `by_hash/code.rs`).
+/// The power cables of the main picture, of straight pieces and rounded by the card: they kept all of their pixels in the version before, and are
+/// the title's own again.
 const CABLES: [u64; 2] = [0xd42a_2d8a_9d2c_954a, 0xff25_dd14_b2e3_c94b];
+
+/// The three programs of the power cables in the sun's shadow maps, which give them a least width (`by_hash/code.rs`).
+const CABLE_SHADOWS: [u64; 3] = [0x7eef_b872_d56b_b1d8, 0x86d0_6db8_8ef2_7ba7, 0x926e_9592_2941_5c17];
+
+/// The last look back of the light on water and that of the opaque reflections, and the indirect light at a point whose probes all face elsewhere
+/// (the converter's own rules: `by_hash/code.rs`).
+const MENDED: [u64; 3] = [0x9a33_a94e_2820_9a2f, 0x7188_3e40_620a_567a, 0x4078_fdca_3135_1a73];
 
 /// Forms of the pass that gathers the light in fog and clouds, one for each kind of tile, which count exactly on AMD's cards
 /// (`emit::with_exact_floats`): with the quick floats one of them (`90f66a7ce8cd6085`, which only rain asks for) gave the first four points of a tile a
@@ -420,17 +435,27 @@ fn exact(hash: u64) -> bool {
     emit::host_amd() && (EXACT.contains(&hash) || TRIES_FOG.load(Relaxed) && REFUSED.contains(&hash))
 }
 
-/// Whether the converter makes program `hash` otherwise than for the pack of the version before, on this card ([`set_card`]).
+/// Whether the converter makes program `hash` otherwise than for the pack of the version before, on this card ([`set_card`]). Our own programs need
+/// no word here: they always come from this version ([`Before::has`]).
+///
+/// Whoever changes what the converter makes of a program names it here and raises the numbers of the cards it changes for (`making.rs` of the native
+/// version). So too for one of `emit::TOUCHES` that is no longer on trial: that one is for every card, so it stands before what is said of AMD's.
 fn anew(hash: u64) -> bool {
+    // (On every card. The reflections' eleven are still on trial, `emit::TOUCH_REFLECTIONS`, and come out as before where nobody asks for that.)
+    if CABLES.contains(&hash) || CABLE_SHADOWS.contains(&hash) || MENDED.contains(&hash) || emit::has_fresh_rays(hash) {
+        return true;
+    }
     // (Atomics of buffers with a format, wherever a program has some.)
     if emit::intel() {
         return true;
     }
-    // (Their pack has a version of its own, and the one before has all the others already.)
+    // (Their packs have versions of their own, and the one before has all the others already. Where the number of one kind alone goes up, what is new
+    // for it goes by `emit::set_radeon`'s kinds here.)
     if emit::host_amd() {
         return emit::LEAVE_AT_THE_KILL.contains(&hash) || emit::RAIN.contains(&hash);
     }
-    IDLE_SINCE.contains(&hash) || COUNTS.contains(&hash) || TILES.contains(&hash) || AGREED.contains(&hash) || ROUNDS.contains(&hash) || RULED.contains(&hash) || PLANTS.contains(&hash) || FENCED.contains(&hash) || RAYS.contains(&hash) || CABLES.contains(&hash) || [GRID, GLASS, BALANCE, PANES].contains(&hash) || STOPS.binary_search(&hash).is_ok() || PATTERNS.binary_search(&hash).is_ok() || SUBNORMAL.contains(&hash) || emit::has_light_in_order(hash) || emit::has_thirds(hash) || emit::has_wide_lens(hash) || emit::has_told_strands(hash)
+    // (On NVIDIA's cards and those of neither maker the one before has everything: this version's other changes there are in our own.)
+    false
 }
 
 /// Runs `f` with the rules for program `hash` alone.
@@ -1052,7 +1077,8 @@ fn make_of<C: AsRef<[u8]> + Sync>(
 mod tests {
     use super::*;
 
-    const CARD: Card = Card { nvidia: true, amd: false, rdna2: false, going_on: false, intel: false, lanes: 32, rays: true, tries: 0 };
+    const CARD: Card =
+        Card { nvidia: true, amd: false, rdna2: false, rdna3: false, going_on: false, clean: false, one_view: false, intel: false, lanes: 32, rays: true, tries: 0, touches: 0 };
     const AMDS: Card = Card { nvidia: false, amd: true, lanes: 64, ..CARD };
     /// Which card programs are made for is one thing for the whole process: the tests that say it go one after another.
     static HOST: Mutex<()> = Mutex::new(());
@@ -1079,17 +1105,55 @@ mod tests {
         assert_eq!([None, Some(""), Some("0"), Some("exits"), Some(" exits ,other")].map(tries), [0, 0, 0, 1, 1]);
         assert_eq!(tries(Some("all")).count_ones() as usize, emit::TRIES.len() + 1);
         assert_eq!([Some("fog"), Some("exits,fog")].map(tries), [TRY_FOG, TRY_FOG | 1]);
-        for no in ["nvidia-32-try1", "amd-64-later-try", "matrox-32", "amd-64", "nvidia-32-rdna2", "amd-64-later-rdna2", "nvidia-32-going-on", "intel-32-later", "intel-32-try1"] {
+        // (What is tried of the picture is for every card.)
+        let touched = Card { touches: 1, ..CARD };
+        assert_eq!((touched.to_string(), touched.to_string().parse()), ("nvidia-32-touch1".into(), Ok(touched)));
+        let touched = Card { touches: 1, ..tried };
+        assert_eq!((touched.to_string(), touched.to_string().parse()), ("amd-64-rdna2-going-on-try1-touch1".into(), Ok(touched)));
+        let both = emit::TOUCH_LAMPS | emit::TOUCH_REFLECTIONS;
+        let asked = [None, Some("exits"), Some("lamps"), Some("reflections"), Some("reflections, lamps"), Some("all")];
+        assert_eq!(asked.map(touches), [0, 0, emit::TOUCH_LAMPS, emit::TOUCH_REFLECTIONS, both, both]);
+        for no in ["nvidia-32-touch", "nvidia-32-try1", "amd-64-later-try", "matrox-32", "amd-64", "nvidia-32-rdna2", "amd-64-later-rdna2", "nvidia-32-going-on", "intel-32-later", "intel-32-try1"] {
             assert_eq!(no.parse::<Card>(), Err(()), "{no}");
         }
         assert_eq!(Card { rdna2: true, rays: false, ..AMDS }.to_string(), "amd-64-rdna2-without-rays");
         assert_eq!(Card { going_on: true, ..AMDS }.to_string(), "amd-64-later-going-on");
     }
 
+    /// Each mix of an AMD card's kind and of what its programs are made with is a word of its own, and read back; what was so before 3.3.0 is written
+    /// as it was.
+    #[test]
+    fn each_mix_of_an_amd_cards_is_a_word_of_its_own() {
+        let mut words = BTreeSet::new();
+        for (rdna2, rdna3) in [(true, false), (false, true), (false, false)] {
+            for mix in 0..16u8 {
+                let is = |bit: u8| mix >> bit & 1 == 1;
+                let card = Card { rdna2, rdna3, going_on: is(0), clean: is(1), one_view: rdna3 && is(2), tries: u8::from(is(3)) * 9, ..AMDS };
+                assert_eq!(card.to_string().parse(), Ok(card), "{card}");
+                words.insert(card.to_string());
+            }
+        }
+        assert_eq!(words.len(), 8 + 16 + 8);
+        let all = Card { rdna3: true, going_on: true, clean: true, one_view: true, tries: 9, rays: false, ..AMDS };
+        assert_eq!(all.to_string(), "amd-64-rdna3-going-on-clean-one-view-try9-without-rays");
+        assert_eq!(Card { rdna2: true, going_on: true, clean: true, ..AMDS }.to_string(), "amd-64-rdna2-going-on-clean");
+        for no in ["nvidia-32-clean", "other-32-one-view", "nvidia-32-rdna3", "amd-64-rdna2-one-view", "amd-64-later-one-view", "amd-64-rdna2-rdna3", "amd-64-rdna2-clean-going-on"] {
+            assert_eq!(no.parse::<Card>(), Err(()), "{no}");
+        }
+        for old in ["amd-64-rdna2", "amd-64-rdna2-going-on", "amd-64-later", "amd-64-later-going-on-try8", "amd-32-later-without-rays"] {
+            assert_eq!(old.parse::<Card>().map(|card| (card.rdna3, card.clean, card.one_view, card.to_string())), Ok((false, false, false, old.to_owned())));
+        }
+    }
+
     #[test]
     fn the_cards_of_the_older_kind_are_known() {
         // (RX 6750 XT, 6600, 6650 XT, 6500; then RX 7900 XTX, 7600M XT, 9070 XT, 9060 XT.)
-        assert_eq!([0x73df, 0x73ff, 0x73ef, 0x743f, 0x744c, 0x73f0, 0x7550, 0x7590].map(is_rdna2), [true, true, true, true, false, false, false, false]);
+        let some = [0x73df, 0x73ff, 0x73ef, 0x743f, 0x744c, 0x73f0, 0x7550, 0x7590];
+        assert_eq!(some.map(is_rdna2), [true, true, true, true, false, false, false, false]);
+        assert_eq!(some.map(is_rdna3), [false, false, false, false, true, true, false, false]);
+        assert!((0..0x1_0000).all(|device| !(is_rdna2(device) && is_rdna3(device))));
+        // (The same as the renderer's own test of its list, `render/card.rs`.)
+        assert!([0x7440, 0x749f, 0x15bf, 0x1902].into_iter().all(is_rdna3) && ![0x743f, 0x74a0, 0x1506, 0x1903].into_iter().any(is_rdna3));
     }
 
     struct Folder(PathBuf);
@@ -1209,13 +1273,10 @@ mod tests {
         bindings::written(&host, &native, &[]).unwrap()
     }
 
+    /// (They are looked up by halves.)
     #[test]
-    fn the_programs_that_stop_at_the_loops_limit_stand_in_order() {
-        let _host = host();
-        assert!(STOPS.is_sorted_by(|a, b| a < b));
-        assert!(anew(STOPS[0]) && anew(STOPS[STOPS.len() - 1]) && anew(GLASS) && !anew(TURNS));
-        assert!(PATTERNS.is_sorted() && anew(PATTERNS[0]) && anew(PATTERNS[54]));
-        assert!(RULED.into_iter().chain(PLANTS).chain(FENCED).chain(RAYS).chain(CABLES).all(anew));
+    fn the_paint_with_patterns_stands_in_order() {
+        assert!(PATTERNS.is_sorted());
     }
 
     #[test]
@@ -1237,9 +1298,13 @@ mod tests {
             bound(6, Stage::Vertex, false, b"damaged"),
             Made { bindings: b"another form".to_vec(), ..one(7, Stage::Mesh, b"unreadable") },
             bound(0x002e_93a6_cc2a_a355, Stage::Compute, false, b"ours, as it was"),
-            bound(COUNTS[1], Stage::Compute, false, b"counting raw"),
-            bound(IDLE_SINCE[0], Stage::Compute, false, b"reading anywhere"),
+            // (Ours too: their walks along rays had no end there.)
+            bound(0x3d12_1c93_c7f9_a057, Stage::Compute, false, b"ours, without an end"),
+            bound(0xa74a_0746_279f_960d, Stage::Compute, false, b"ours, without an end"),
+            bound(0xaeb9_3e08_8825_0bd3, Stage::Compute, false, b"ours, without an end"),
             bound(TURNS, Stage::Compute, false, b"as the version before made it already"),
+            bound(emit::RAIN[0], Stage::Vertex, false, b"made otherwise on AMD's cards since"),
+            bound(0x441c_0b39_40dd_fa2d, Stage::Compute, false, b"takes rays of earlier frames"),
         ];
         all.iter().for_each(|m| pack.put(m.hash, m).unwrap());
         pack.finish(&old).unwrap();
@@ -1248,8 +1313,13 @@ mod tests {
         bytes[damaged] ^= 1;
         std::fs::write(&old, bytes).unwrap();
         let before = Before::open(&old).unwrap();
-        let taken = [1, 2, 3, 4, 5, 6, 7, 0x002e_93a6_cc2a_a355, COUNTS[1], IDLE_SINCE[0], TURNS].map(|hash| before.has(hash).map_or(0, |made| made.len()));
-        assert_eq!(taken, [1, 2, 2, 0, 1, 0, 1, 0, 0, 0, 1]);
+        let taken = |of: &[u64]| of.iter().map(|&hash| before.has(hash).map_or(0, |made| made.len())).collect::<Vec<_>>();
+        set_card(AMDS);
+        // (That one is ours there, and NVIDIA's cards take the title's.)
+        assert_eq!(taken(&[1, TURNS, emit::RAIN[0]]), [1, 0, 0]);
+        set_card(CARD);
+        assert_eq!(taken(&[1, 2, 3, 4, 5, 6, 7, TURNS, emit::RAIN[0], 0x441c_0b39_40dd_fa2d]), [1, 2, 2, 0, 1, 0, 1, 1, 1, 0]);
+        assert_eq!(taken(&[0x002e_93a6_cc2a_a355, 0x3d12_1c93_c7f9_a057, 0xa74a_0746_279f_960d, 0xaeb9_3e08_8825_0bd3]), [0; 4]);
         // Into the new pack, as they stood there; what is not there is made (here: of no container).
         let (next, out) = (at.0.join("next"), at.0.join("new.pack"));
         std::fs::create_dir_all(&next).unwrap();
@@ -1261,13 +1331,6 @@ mod tests {
         // No pack at all, or something else: everything is made.
         std::fs::write(&old, b"something else").unwrap();
         assert!(Before::open(&old).is_err() && Before::open(&at.0.join("none")).is_err());
-    }
-
-    #[test]
-    fn the_light_of_the_pack_before_is_made_again() {
-        let _host = host();
-        assert!(anew(0x39f0_e9ae_b156_a61c) && anew(0xb538_852f_58c9_9307));
-        assert!(!anew(0x1171_43a2_78e9_a631) && !anew(0x2dc3_64df_5d32_78b8) && !anew(1));
     }
 
     /// The pass that gathers the light in fog, in all its forms but one, and that for the light of lamps where it is asked for: on an AMD card, and no other.
@@ -1286,15 +1349,28 @@ mod tests {
         set_card(CARD);
     }
 
-    /// The pack before has the rest of an AMD card's already, and the other cards' has nothing of these.
+    /// What was mended for all is made again on every card, whatever else its pack takes from the one before.
     #[test]
-    fn an_amd_cards_pack_makes_only_its_own_changes_again() {
+    fn what_was_mended_for_all_is_made_again_on_every_card() {
+        let _host = host();
+        for card in [CARD, Card { nvidia: false, ..CARD }, AMDS, Card { nvidia: false, intel: true, ..CARD }] {
+            set_card(card);
+            assert!(CABLES.into_iter().chain(CABLE_SHADOWS).chain(MENDED).all(anew), "{card}");
+        }
+        set_card(CARD);
+    }
+
+    /// The pack before has the rest of an AMD card's already, and on NVIDIA's and those of neither maker the rest of all that is translated.
+    #[test]
+    fn a_pack_makes_only_its_own_cards_changes_again() {
         let _host = host();
         let theirs = || emit::LEAVE_AT_THE_KILL.into_iter().chain(emit::RAIN);
         set_card(AMDS);
-        assert!(theirs().all(anew) && ![STOPS[0], GLASS, SHORT_PLACES[0], EXACT[0], 1].into_iter().any(anew));
-        set_card(CARD);
-        assert!(!theirs().any(anew) && anew(STOPS[0]) && anew(GLASS));
+        assert!(theirs().all(anew) && ![GLASS, SHORT_PLACES[0], EXACT[0], 1].into_iter().any(anew));
+        for card in [Card { nvidia: false, ..CARD }, CARD] {
+            set_card(card);
+            assert!(!theirs().chain([GLASS, COUNTS[0], PATTERNS[0], 1]).any(anew), "{card}");
+        }
     }
 
     #[test]
@@ -1367,6 +1443,78 @@ mod tests {
             assert!(codes(CARD) == usual && codes(Card { nvidia: false, amd: true, ..CARD }) == usual, "rays {rays}");
         }
         set_card(CARD);
+    }
+
+    /// Ours that count in the title's buffers do so by `heap_counts.hlsli`, or Intel's cards would lose counts where such a buffer has a format; but for
+    /// three: the water's tiles, and those of the mask under water in two forms. That theirs have none is not known: nobody has looked at how the title
+    /// declares them (`what_ours_count_raw_has_no_format` of `suspect-shader` does, where its programs are at hand).
+    #[test]
+    fn three_of_ours_count_raw_on_every_card() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace");
+        let mut raw: Vec<String> = std::fs::read_dir(folder)
+            .unwrap()
+            .flatten()
+            .filter_map(|e| Some((e.file_name().to_str()?.strip_suffix(".compute.hlsl")?.to_owned(), std::fs::read_to_string(e.path()).unwrap())))
+            .filter(|(_, text)| text.contains(".Interlocked") && !text.contains("#include \"heap_counts.hlsli\""))
+            .map(|(name, _)| name)
+            .collect();
+        raw.sort();
+        assert_eq!(raw, ["1aa247ed3653b616", "d3c330847c597f3c", "ecbdc68c0c21db6f"]);
+    }
+
+    /// Those of ours that look behind a ray for the leaf it met have another form where an RX 7000 card is asked for it, and nowhere else. It traces and
+    /// binds what the usual one does.
+    #[test]
+    fn ours_open_one_view_at_a_time_where_an_rx_7000_card_is_asked_to() {
+        let _host = host();
+        let codes = |card: Card| {
+            set_card(card);
+            ours::codes()
+        };
+        let card = Card { rdna3: true, ..AMDS };
+        let (usual, asked) = (codes(card), codes(Card { one_view: true, ..card }));
+        let forms = ours::one_view_forms();
+        assert_eq!((forms.len(), usual.iter().zip(&asked).filter(|(a, b)| a.1 != b.1).count()), (29, 29));
+        assert!(forms.iter().all(|(_, [a, b])| ours::traces(b) && ours::binds(a) == ours::binds(b)));
+        assert!(codes(AMDS) == usual, "RX 9000 cards' are the same");
+        assert!(codes(Card { one_view: true, rays: false, ..card }) == codes(Card { rays: false, ..card }), "there is nothing to look behind");
+        set_card(CARD);
+    }
+
+    /// With one view open at a time none is a lane's own any more: each that was is opened by the first lane's number, bounded behind that.
+    #[test]
+    fn a_view_opened_by_itself_is_the_first_lanes() {
+        const DXC: &str = r"C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\dxc.exe";
+        if !Path::new(DXC).exists() {
+            return eprintln!("skipped: no dxc at {DXC}");
+        }
+        let at = Folder::new("one-view");
+        // (The one RX 7000 cards were lost in, one of the lamps' shadows, and one of the far ones, which keeps a picture in a variable.)
+        for hash in [0xffd9_788b_a9fe_c033_u64, 0xdbdb_f362_9872_7135, 0xafee_a48b_bb99_13ad] {
+            let forms = ours::one_view_forms().into_iter().find(|f| f.0 == hash).unwrap().1;
+            let texts = forms.map(|code| {
+                let file = at.0.join(format!("{hash:016x}.dxil"));
+                std::fs::write(&file, code).unwrap();
+                String::from_utf8_lossy(&std::process::Command::new(DXC).arg("-dumpbin").arg(&file).output().unwrap().stdout).into_owned()
+            });
+            // What an operation gives, and what it is given.
+            let calls = |text: &str, of: &str| -> Vec<(String, Vec<String>)> {
+                let line = |l: &str| {
+                    let (given, rest) = l.split_once(of)?;
+                    let words = rest.split_once(')')?.0.split(", ").map(|w| w.split_once(' ').map_or(w, |w| w.1).to_owned()).collect();
+                    Some((given.trim().split_once(" = ")?.0.to_owned(), words))
+                };
+                text.lines().filter_map(line).collect()
+            };
+            const OPENS: &str = "@dx.op.createHandleFromHeap(i32 218, ";
+            // (The place, whether it is a sampler's, and the mark.)
+            let own = |text: &str| calls(text, OPENS).iter().filter(|(_, v)| v[2] == "true").count();
+            assert!(own(&texts[0]) > 0 && own(&texts[1]) == 0, "{hash:016x}: {} and {}", own(&texts[0]), own(&texts[1]));
+            let firsts: HashSet<String> = calls(&texts[1], "@dx.op.waveReadLaneFirst.i32(i32 118, ").into_iter().map(|c| c.0).collect();
+            let bounded: HashSet<String> = calls(&texts[1], "@dx.op.binary.i32(i32 40, ").into_iter().filter(|(_, v)| v.iter().any(|v| firsts.contains(v))).map(|c| c.0).collect();
+            let first = calls(&texts[1], OPENS).iter().filter(|(_, v)| bounded.contains(&v[0])).count();
+            assert!(first >= own(&texts[0]), "{hash:016x}: {first} of {}", own(&texts[0]));
+        }
     }
 
     #[test]

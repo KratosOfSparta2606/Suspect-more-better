@@ -610,6 +610,7 @@ const MIRROR: [u32; 2] = [40, 24];
 fn a_mirror_in_view_has_no_guide_made_anew() {
     let _one = held(&MEASURES);
     let Some(gpu) = Gpu::get() else { return };
+    skin::forget();
     let all = Textures::new(&gpu.device).unwrap();
     let own = made(&all, 0x100, SIZE, 26, 5);
     // Lists recorded beside each other: all pictures are measured before the draws, and then all of them behind.
@@ -674,6 +675,7 @@ fn a_mirror_in_view_has_no_guide_made_anew() {
 fn the_light_under_skin_is_what_its_draws_added() {
     let _one = held(&MEASURES);
     let Some(gpu) = Gpu::get() else { return };
+    skin::forget();
     let all = Textures::new(&gpu.device).unwrap();
     let [picture, mirror, other] = [0x100, 0x200, 0x300].map(|o| made(&all, o, SIZE, 26, 5));
     let half = |rows: &[u8], x: u32, y: u32| {

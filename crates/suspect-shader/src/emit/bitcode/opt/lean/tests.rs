@@ -4,6 +4,7 @@
 use super::super::super::{Attr, Bin, Cast, Module, Op, Term, V, pred};
 use super::super::more::tests::{Kit, kit, random_program, run};
 use crate::emit::shader::{Mesh, Shader};
+use crate::emit::{Radeon, TEST_RADEON};
 
 /// The stage over programs of integers, joins and stores, alone and behind the usual passes, as the interpreter runs them.
 #[test]
@@ -89,6 +90,54 @@ fn the_zero_rule_stays_beside_a_factor_that_can_be_infinite() {
         [s.m.bin(b, Bin::SDiv, one, x), s.m.bin(b, Bin::SDiv, one, y)]
     };
     assert_eq!(compares(product(two)), 2, "two quotients: both are");
+}
+
+/// A place said to differ between lanes that does not: said no more on other cards, and still on a Radeon ([`super::keeps_marks`]).
+#[test]
+fn what_is_said_of_a_views_place_stays_said_on_a_radeon() {
+    let said = |radeon: Option<Radeon>| {
+        let mut s = Shader::new(false);
+        let (b, void, i32t) = (s.entry, s.t.void, s.t.i32);
+        let (z, slot, u, mask, align) = (s.m.i32(0), s.m.i32(7), s.m.undef(i32t), s.m.i8(1), s.m.i32(4));
+        let uav = s.heap_handle(b, slot, false, true, (0x100B, 0));
+        s.op(b, "rawBufferStore.i32", Attr::NoUnwind, void, 140, &[uav, z, u, z, u, u, u, mask, align]);
+        s.m.terminate(b, Term::Ret);
+        TEST_RADEON.set(radeon);
+        s.m.optimise_lean(u32::MAX, false);
+        TEST_RADEON.set(None);
+        let m = &s.m;
+        count(m, |op| {
+            matches!(op, Op::Call(f, args) if m.funcs[*f as usize].name == "dx.op.createHandleFromHeap" && m.lean_int_k(args[3]) == Some((1, 1)))
+        })
+    };
+    assert_eq!([None, Some(Radeon::Rdna2GoingOn), Some(Radeon::Later)].map(said), [0, 1, 1]);
+}
+
+/// A view opened on both ways of a branch is opened once above it on other cards, and only behind it on a Radeon.
+#[test]
+fn a_view_stays_behind_its_branch_on_a_radeon() {
+    let above = |radeon: Option<Radeon>| {
+        let mut s = Shader::new(false);
+        let (b, void, i32t) = (s.entry, s.t.void, s.t.i32);
+        let (z, slot, u, mask, align) = (s.m.i32(0), s.m.i32(7), s.m.undef(i32t), s.m.i8(1), s.m.i32(4));
+        let thread = s.op(b, "threadId.i32", Attr::ReadNone, i32t, 93, &[z]);
+        let first = s.m.cmp(b, pred::EQ, thread, z);
+        let [one, other, end] = [(); 3].map(|()| s.m.new_block());
+        s.m.terminate(b, Term::CondBr(first, one, other));
+        for (way, at) in [(one, 0), (other, 16)] {
+            let uav = s.heap_handle(way, slot, false, false, (0x100B, 0));
+            let at = s.m.i32(at);
+            s.op(way, "rawBufferStore.i32", Attr::NoUnwind, void, 140, &[uav, at, u, thread, u, u, u, mask, align]);
+            s.m.terminate(way, Term::Br(end));
+        }
+        s.m.terminate(end, Term::Ret);
+        TEST_RADEON.set(radeon);
+        s.m.optimise_lean(u32::MAX, false);
+        TEST_RADEON.set(None);
+        let opens = |i: u32| matches!(&s.m.insts[i as usize].op, Op::Call(f, _) if s.m.funcs[*f as usize].name == "dx.op.createHandleFromHeap");
+        s.m.blocks[b].body.iter().filter(|&&i| opens(i)).count()
+    };
+    assert_eq!([None, Some(Radeon::Rdna2GoingOn), Some(Radeon::Later)].map(above), [1, 0, 0]);
 }
 
 /// A mesh program of 128 threads that writes a triangle each, with `more` in its block.

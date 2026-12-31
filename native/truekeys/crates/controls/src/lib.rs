@@ -43,6 +43,7 @@ mod srclookup;
 mod worldmap;
 mod fishing;
 pub mod gas;
+pub mod regain;
 #[cfg_attr(test, allow(dead_code))]
 mod pool;
 #[cfg_attr(test, allow(dead_code))]
@@ -67,6 +68,7 @@ static LOOK_HOOKED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicB
 
 /// The navigation key a numpad key doubles as with NumLock off (Num6 = Right, Num0 = Insert, ...).
 /// Some hosts put an arrow / navigation press in the game's keyboard table as this numpad key too.
+/// Num5 has none: then it is a key of its own (Clear), which the game's table has as Num5.
 pub(crate) fn numpad_twin(numpad: u16) -> Option<u16> {
     Some(match numpad {
         0x60 => 0x2D, // Num0: Insert
@@ -91,7 +93,8 @@ mod numpad_tests {
         assert_eq!(super::numpad_twin(0x68), Some(0x26));
         assert_eq!(super::numpad_twin(0x64), Some(0x25));
         assert_eq!(super::numpad_twin(0x62), Some(0x28));
-        assert_eq!(super::numpad_twin(0x65), None); // Num5 has no twin
+        // Num5 has no twin: with Clear for one, it would not count with NumLock off.
+        assert_eq!(super::numpad_twin(0x65), None);
     }
 }
 

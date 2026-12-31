@@ -263,7 +263,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                 "look.section.output",
                 &["resolution", "*console", "+aspect_ratio", "+ultrawide", "+ultrawide_scale", "+supersampling", "+stretch", "+pause_bars", "+cutscene_bars", "upscaler", "upscaler_mode", "scaling_mode", "frame_rate", "reflex", "frame_warp", "frame_warp_reach", "+adapter"],
             ),
-            ("look.section.upscaler", &["+dlss_preset", "+fine_hair", "upscaler_sharpening", "+sharpener"]),
+            ("look.section.upscaler", &["+dlss_preset", "+fine_hair", "+calm_reflections", "upscaler_sharpening", "+sharpener"]),
             ("look.section.detail", &["+mip_bias", "+aniso", "taa", "draw_distance", "car_detail_distance"]),
             ("look.section.world", &["crowd_density", "traffic_density"]),
             ("look.section.ray_tracing", &["+ray_tracing", "+ray_reconstruction", "+rr_preset", "+rr_raw", "+water_filter", "reflection_quality", "+hw_rt_host", "+hw_rt_positions", "+hw_rt_compact"]),
@@ -3793,6 +3793,9 @@ fn view(s: &State) -> View {
             if o.key == "rr_raw" {
                 notes.push(format!("\t{}", crate::render::rr::raw_status()));
             }
+            if o.key == "host_cache" && crate::render::host_cache::off_by_the_card() {
+                notes.push(warning(t("look.host_cache.by_the_card").to_owned()));
+            }
             if o.key == "native_mouse" && !mouse::live_enabled() {
                 notes.push(warning(t("look.native_mouse.needs_mnk").to_owned()));
             }
@@ -4278,7 +4281,7 @@ fn with_size(s: &State, opt: &super::Opt, pick: Option<usize>, text: String) -> 
                 Some((_, v)) => *v,
                 None => pick.map_or(crate::render::upscaler::part_unsaid(), |i| opt.def.choices[i].value),
             };
-            let side = |x: u32| (((x as f64 * r) / 16.0).round() as u32 * 16).max(16);
+            let side = |x: u32| crate::render::upscaler::drawn(x, r as f32);
             Some((side(w), side(h)))
         }
         _ => None,
@@ -4600,4 +4603,19 @@ mod memory_tests {
         assert!(memory_full(95, 100, 0) && !memory_full(95, 100, 10) && !memory_full(80, 100, 0));
         assert!(!memory_full(5, 0, 0) && !memory_full(5, 100, 10));
     }
+}
+
+/// The sizes beside the upscaler's modes are those the engine draws in, also where that is all of the output.
+#[test]
+fn the_sizes_named_are_those_drawn() {
+    let opt = |key: &str, chosen: Option<&str>| {
+        let def = super::SETTINGS.iter().find(|def| def.key == key).unwrap();
+        let wanted = chosen.map(|text| def.choices.iter().position(|c| c.text == text).unwrap());
+        super::Opt { def, wanted, running: None, title: None, env: None, ready: true }
+    };
+    let file = super::file::File::parse("");
+    let s = State { file, path: std::path::PathBuf::new(), opts: vec![opt("resolution", Some("1920x1080"))], menu: menu::Menu::default(), live: true };
+    let mode = opt("upscaler_mode", None);
+    let said: Vec<String> = (0..mode.def.choices.len()).map(|i| with_size(&s, &mode, Some(i), String::new())).collect();
+    assert_eq!(said, [" · 1920 × 1080", " · 1472 × 832", " · 1280 × 720", " · 1120 × 624", " · 960 × 544", " · 640 × 368"]);
 }

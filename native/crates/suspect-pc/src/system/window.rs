@@ -10,7 +10,7 @@ use std::sync::{Mutex, OnceLock};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MONITORINFOEXW, MonitorFromRect, MonitorFromWindow,
+    ClientToScreen, DEVMODEW, ENUM_CURRENT_SETTINGS, EnumDisplaySettingsW, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MONITORINFOEXW, MonitorFromRect, MonitorFromWindow,
 };
 use windows_sys::Win32::UI::Input::Ime::{
     CFS_POINT, COMPOSITIONFORM, GCS_RESULTSTR, IACE_DEFAULT, ImmAssociateContextEx, ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext, ImmSetCompositionWindow,
@@ -567,6 +567,26 @@ pub(crate) fn inside() -> Option<[u32; 2]> {
     Some(size(&r).map(|n| n.max(0) as u32)).filter(|size| known && !size.contains(&0))
 }
 
+/// Whether some of it can be seen, whichever window is in front: it is not put away, and at one of [`places`] at least no other window lies over it.
+/// (Windows tells nobody of a window that is covered. One the mouse goes through, as overlays are, covers nothing here either.)
+pub(crate) fn is_in_sight() -> bool {
+    let Some(window) = ours().filter(|&window| !is_small(window)) else { return false };
+    let mut inside = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: a plain question about the game's window.
+    let known = unsafe { GetClientRect(window, &mut inside) } != 0;
+    known
+        && places(size(&inside)).any(|mut at| {
+            // SAFETY: plain questions about the game's window and about a point of the screen.
+            unsafe { ClientToScreen(window, &mut at) != 0 && WindowFromPoint(at) == window }
+        })
+}
+
+/// Places all over the inside of a window of this size.
+fn places([w, h]: [i32; 2]) -> impl Iterator<Item = POINT> {
+    const EACH: i32 = 8;
+    (0..EACH * EACH).map(move |n| POINT { x: w * (2 * (n % EACH) + 1) / (2 * EACH), y: h * (2 * (n / EACH) + 1) / (2 * EACH) })
+}
+
 /// It shows pictures of this size from here on.
 pub(crate) fn shows([width, height]: [u32; 2]) {
     PICTURE.store(u64::from(width) << 32 | u64::from(height), Release);
@@ -638,6 +658,16 @@ mod tests {
         let all = screen(std::ptr::null_mut(), MONITOR_DEFAULTTOPRIMARY).1;
         assert!(on_a_screen(&rect(all.left + 10, all.top + 10, all.left + 700, all.top + 500)));
         assert!(!on_a_screen(&rect(-30_000, -30_000, -29_000, -29_500)));
+    }
+
+    #[test]
+    fn a_window_is_in_sight_while_a_good_part_of_it_is() {
+        // Another one over it from its top left corner on, so wide and so high.
+        let seen = |w: i32, h: i32| places([2560, 1440]).any(|at| at.x >= w || at.y >= h);
+        assert!(seen(0, 0) && seen(1280, 1440) && seen(2300, 1440) && seen(2560, 1300));
+        // All of it, or all but a rim.
+        assert!(!seen(2560, 1440) && !seen(2550, 1430));
+        assert!(places([2560, 1440]).all(|at| (0..2560).contains(&at.x) && (0..1440).contains(&at.y)));
     }
 
     #[test]

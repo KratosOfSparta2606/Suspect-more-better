@@ -160,22 +160,59 @@ six frames after the last one went (frames that count, see below). It is card me
   10 MiB a frame. Whoever submits lists lets their queue wait for what was written before, and a word the engine's processor says for a queue
   follows the copies too. What the processor writes all the time (the frames' data, tables of views, constants) lies in ordinary memory that the card
   reads over the bus. What it reads of a buffer it reads in the engine's own memory, where the copy came from; the log counts writes that came from
-  elsewhere. `SUSPECT_NATIVE_PC_RENDER_GPU_UPLOAD=0` without `nvapi_cvv` does the same on any card.
+  elsewhere. The bytes wait for their copy in pieces of memory of 8 MiB, one or more for each list of copies, of which 8 stay for the next. With
+  `SUSPECT_NATIVE_COPY_ROOM_SHARED` (on by itself on NVIDIA's cards under Windows with 12 threads or more; `=0`: not, `=1`: on any) a list's bytes go on where those of the one before ended, the 8 are made at the
+  start, and one more is made or let go while nobody stands behind the locks that whoever writes a buffer or hands lists over needs.
+  A copy is noted first and its bytes are put there behind that, without a lock. So whoever sends has to wait for those who still write, with the lock in
+  his hands that all who send need. With all processors busy Windows takes one of those away now and then: in a drive on an RTX 3070 with six cores that
+  wait was 1.6 ms a frame, and 16 to 46 ms at once in each 300 frames; in 12 of 71 long frames it was as long as the longest `buffers`. With
+  `SUSPECT_NATIVE_COPY_BYTES_FIRST=1` (on trial, off by itself, not measured) the bytes go first, into room that is theirs, and then the copy is noted,
+  with whatever batch is gathered by then: nobody waits for them. (That batch goes on in the same piece of memory while somebody still writes, for the piece
+  has to stay until it is through anyway.) One thing the other order gives by itself: of two copies to the same place the later one has all
+  that was written before the earlier was noted, though two threads may say at the same time that they are done with a buffer. So a copy to a place where
+  another was noted since its room was taken does not count, and its bytes are read again as without the variable: whoever sends waits for those. The log
+  counts them ("bytes were read again").
+  Whoever submits lists puts the copies together himself first, some 5,200 a frame with the frames' data (a drive on an RTX 3070), or stands
+  behind the thread that is at it. With `SUSPECT_NATIVE_COPIES_PROMISED` (on by itself on NVIDIA's cards under Windows with 12 threads or more; `=0`: not, `=1`: on any) that thread does it, above the engine's,
+  and the lists go out meanwhile: their queue waits for a value of the fence that is only given behind those copies, as it does for memory that is mapped. If
+  the thread ends or cannot send them, whoever submits lists does it again. That is only so for lists: the engine's thread that says the count of a frame,
+  about once in each, still sends all that is there by then itself, with the variable or without, and how much of the 5,200 that is nobody has counted. The
+  log's `space:` line has the time of both, each by itself.
+  `SUSPECT_NATIVE_PC_RENDER_GPU_UPLOAD=0` without `nvapi_cvv` does the same on any card.
   On NVIDIA's cards the part of the frames' data that the processor reads too, 100 MiB, has its like in the card's own memory (`mirror.rs`;
   `SUSPECT_NATIVE_FRAMES_ON_CARD=0`: not; `=1`: on any card). The copy beside the card stays: what the engine says it is done with goes there and is marked, in
   lines of 64 bytes, and the marked bytes go along with the next lists or the count of the frame, before either. All of it goes, not only what is another now:
   the card writes into the frames' heaps too, and what is left out because the processor had written the same before would keep what the card had put there.
-  (So neither `SUSPECT_NATIVE_CACHED_LASTING_DIFF` nor `SUSPECT_NATIVE_CACHED_LASTING_WATCH` counts there.) A word that a queue waits for and nobody was seen to
+  (So `SUSPECT_NATIVE_CACHED_LASTING_DIFF` does not count there.) Of the lasting data that is far too much: in seven logs with Resizable BAR, where Windows
+  watches its pages, the engine had written 2 to 3 in a hundred of some 10 MiB since the frame before, and by copies all of it is most of what goes. With
+  `SUSPECT_NATIVE_COPIES_WATCH=1` (on trial, off by itself, not measured; `COPIES_WATCH` in `space.rs`) Windows watches it by copies too, and only pages that
+  the engine wrote go, whatever it wrote there. It is no heap that is watched but memory at the end of one: so the block is in two parts then, and where no
+  place for that is found in eight tries it is one heap, and all goes as before. (What the card wrote into a page that the engine did not stays, as it does on
+  the console and in the card's own memory with Resizable BAR, where that is how it always goes.) A word that a queue waits for and nobody was seen to
   say is passed on behind such copies too. Where the card has no room for it all stays as it was; the log says at the start which it is, and the line of the
   space how many MiB went there in how many stretches. Whoever wrote it first measured 3 to 4 frames a second more of 37 on an RTX 4060 with 8 GB at 1920x1080
   without Resizable BAR. We have not measured it yet.
+  Whoever submits lists sends what is left of all that first, and the card may stand still for it: 4.3 ms a frame went by in those calls in one long session
+  on an RTX 3070, and 0.5 to 1.3 in others, elsewhere in the game, before the mirror. To record the copies should not be the most of that: in some
+  lines of that session 4,500 to 4,700 stretches a frame went and all of those calls took 0.95 to 1.3 ms, a quarter of a microsecond or so for a stretch at
+  the most. At that the 5,800 of its average frame would be 1.5 ms. So the `lists:` line says how much of the calls went by before the lists themselves, and of that how long he stood
+  behind another thread that sent, waited for bytes that were still being written, recorded copies and was with their queue; and the same of all others who
+  send. With `SUSPECT_NATIVE_COPIES_RANK` (on by itself on NVIDIA's cards under Windows with 12 threads or more; `=0`: not, `=1`: on any) whoever sends goes before the
+  engine's threads as long as he does, and the thread that does nothing else always: they spin while they wait, and one that lost its processor with the lock
+  in its hands would hold up whoever hands lists over. The same bytes go in the same order. The constant is `RANK` in `carry.rs`.
+  Marks alone wake nobody: what is marked goes when something is written into a buffer, and the rest with the lists, a copy for each of some 5,000 stretches a
+  frame. With `SUSPECT_NATIVE_MARKS_AHEAD` (on by itself on NVIDIA's cards under Windows with 12 threads or more; `=0`: not, `=1`: wherever the frames' data has its like; `AHEAD`) the thread for copies looks every millisecond too, and sends what is
+  marked once it lies in 256 pieces of 4 KiB. It has no other rank for that: with both switches it goes before the engine's threads too, and what each is worth
+  can be seen alone. Whoever hands lists over then records what came since. Bytes written again are marked again and go behind the older ones on the same queue,
+  and the lists wait for the last of them, so the card finds what it found before. The `lists:` line has how often marks alone went that way, how many stretches
+  were left for whoever hands lists over, and how many others sent.
   So have the pages that contexts fill while they record (constants, tables; `filled.rs`; `SUSPECT_NATIVE_PAGES_ON_CARD=0`: not), 27 MiB. Nobody says of those
   what is done, but a context takes room in its page from the end downwards, and the card reads none of it before the segment is submitted: what was taken since
   the last segment's end goes along with this one's lists. (Somebody else's looks at 13.2 million pieces of 64 bytes found 1189 that were another on the card, each
   in one of the two places where the engine writes 24 bytes for itself. It was worth less than a millisecond of 33 there.)
   One of the frame heaps, number 4, 16 MiB, only the card writes: programs that sort what is to be drawn count and list it there and write the arguments of
-  the draws, and other programs and the draws read that. In ordinary memory each count goes over the bus and back. With `SUSPECT_NATIVE_COUNTS_ON_CARD=1` (on
-  trial, off by itself: nobody has published what it is worth alone, and we have not measured it) it is memory of the card's own at the engine's addresses
+  the draws, and other programs and the draws read that. In ordinary memory each count goes over the bus and back. On NVIDIA's cards under Windows
+  (`SUSPECT_NATIVE_COUNTS_ON_CARD=0`: not, `=1`: on any card and under Wine) it is memory of the card's own at the engine's addresses
   (`counted.rs`, `Space::cards_own`), all of it from the start, and what was in it goes along. The engine gives its heaps their sizes just before, so another
   thread could have room in it already: then it stays where it was, and who asks while it is moved waits until that is done (`hooks.rs`). Without room for
   it on the card it stays, too; the log says at the start which it is. It has one place for all frames, not some by turns, and in 140 logs of ours none of
@@ -183,8 +220,9 @@ six frames after the last one went (frames that count, see below). It is card me
   the table of its heaps says (`suspect-game` `hooks.rs`, `FrameHeapGlobals`), and nothing else: it is not proven, for nobody has read all of the game's
   program for it. So it is looked at too: the ordinary memory behind it gets a pattern, and 2 MiB of it are compared with each `space:` line (all of it
   with `SUSPECT_NATIVE_PC_RENDER_CACHED_CHECK=1`). The line has how many words the processor wrote there, and a warning says the first. What the engine's
-  processor *reads* there is not noticed: it would find the pattern. So nought words found are not enough to turn it on by itself: the picture has to be
-  compared as well. Our own reads of it are refused and counted, and what we write there goes to the card by a copy.
+  processor *reads* there is not noticed: it would find the pattern, so the picture has to be compared as well. Our own reads of it are refused and counted,
+  and what we write there goes to the card by a copy. Alone, against the same program without it, on an RTX 3070 with 12 threads in the city (two rounds of
+  three flights each, 60 s): 30.41 to 29.72 ms and 30.36 to 28.84 ms a frame, the slowest hundredth 46.8 to 40.2 ms and 41.3 to 38.2 ms, no words found. (Equal flights differed by up to 1.7 ms a frame there: only the slowest hundredth is beyond doubt.)
 * **Crawling** (`crawl.rs`): on a few PCs the card reads what the processor wrote into its memory in place hundreds of times too slowly: half a frame a second,
   1.9 s of the card's time a frame, nearly all of it in programs that read buffers. By copies the same PC had 54 frames a second. Nothing the card, its
   driver or Windows says tells such a PC apart, and why it is so is not known. So where the frames looked at (`clock.rs`) take the card 180 ms or more, and it is not more than a tenth over its memory, the
@@ -224,14 +262,20 @@ six frames after the last one went (frames that count, see below). It is card me
 * Until 12-23 the whole piece stayed shown for good: after a few changes of the lighting's settings its work buffers lay behind the bus, or partly nowhere,
   and the picture was blurred, dark, and took up to five times as long. The log's `space:` line counts what is named and which buffers lie with
   others; `SUSPECT_NATIVE_PC_RENDER_SPACE=1` writes down each (`vtest\named_memory.py` reads that).
-* **An AMD card under Wine sees only what it needs of the title's own memory, with `SUSPECT_NATIVE_PC_PIECES_LATER=1`.** (Off by itself until it is known why the
-  picture stood still after ten minutes on an RX 9070.) There the kernel looks at every page of memory that is opened by its
+* **An AMD card under Wine sees only what it needs of the title's own memory.** It does so by itself where Mesa was told to wait for its mappings
+  (`radv_wait_for_vm_map_updates=true`, in front of what starts Proton); `SUSPECT_NATIVE_PC_PIECES_LATER=1` does it all the same, `0` never. There the kernel looks at every page of memory that is opened by its
   address whenever a list goes out, so what is open costs with every submission (some 9 us for each MiB on an RX 9070). A block is a reserved buffer, and
   parts of 512 KiB are opened as somebody asks for bytes in them (`Space::open_parts`). A part is closed when nobody has asked for 300 frames, and
   after twice as many each time it came back, 4,800 at the most (`Space::close_unused`); its address stays the same. What is not asked for anew each time keeps its parts open: a view
-  in one of the engine's slots (`Space::pin`), and a buffer that both use. `SUSPECT_NATIVE_PC_PIECES_CLOSE=0` closes nothing. Without
-  the first of the two every block is opened as a whole from the start, as on other systems. For the same reason files go to the card with one list at a time instead of three
+  in one of the engine's slots (`Space::pin`), and a buffer that both use. `SUSPECT_NATIVE_PC_PIECES_CLOSE=0` closes nothing. Where
+  this is off every block is opened as a whole from the start, as on other systems. For the same reason files go to the card with one list at a time instead of three
   (`SUSPECT_NATIVE_PC_FILES_LISTS=<1..16>`). The line `parts of the title's memory` in the log says what is open and for whom.
+* **Under Wine memory the card has open does not go back.** Memory that is no piece (the rows of a texture that the processor reads, in the pool of
+  streamed memory) is opened by its address too. If the pool gave such pages back, amdgpu refused every list from then on: the picture stood still, the
+  sound went on, and minutes later the game ended. So it is lent while it is open (`pieces::lend`), and `memory::empty` leaves those pages. Where an AMD card
+  sees only what it needs (above) it is opened in parts of 64 KiB, for Linux keeps pages that came at different times as several mappings, and what lies in
+  two cannot be opened as one. Elsewhere under Wine it is opened as a whole and stays lent for good. If
+  the card is lost all the same, the log says what is open and not there (`Space::not_there`).
 * **Memory goes back.** Granules are dealt out of 4 MiB heaps, the first heaps first. Up to 48 MiB of empty heaps stay for reuse. The rest
   go back to the card after 300 empty frames or five seconds, or at once when the card's memory is short. Places in the windows still show a
   heap's tiles after their buffers went, so before a heap goes those are pointed at
@@ -268,7 +312,13 @@ six frames after the last one went (frames that count, see below). It is card me
 * **What is to be mapped goes to that queue in one go.** One call and its signal take 40 to 60 us, for one tile or a hundred, and until 12-23 each buffer had
   its own, under the lock all others wait at: when a street came into sight, 283 of them took 12 ms of a frame of 38. Now it is only written down, and a thread
   that does nothing else takes it to the queue a moment later, or whoever submits lists before that. Of a place that was asked for twice the last counts.
-* A buffer the processor fills is copied there when it is made and at each unlock (`buffers.rs`).
+* A buffer the processor fills is copied there when it is made and at each unlock (`buffers.rs`). The engine's lock has room for which part was written, and
+  the engine never says it (`0 of a part` in all four logs looked at), so all of it goes: in the city some 83 unlocks a frame, and with the 60 to 225 buffers made in each
+  18 to 21 MiB. Of one buffer it says it elsewhere: the list with the numbers of the lights in the cells of their grid (552,960 numbers, 2.11 MiB, two of them by
+  turns) is unlocked at `+0xA05D80`, where `rsi` is the grid, and the word at `+0x24` of that is how many there are. With
+  `SUSPECT_NATIVE_PC_LIGHT_LIST_PART=1` (on trial, off by itself, not measured; `hooks_written.rs`) only those go. What lies behind them stays as it was on the
+  card, as it does in the console's memory. `=count` sends all as before and tells whether that is right: how many numbers there are, how often there was something
+  new behind them, and which other buffers go whole, by the place in the engine's code and their bytes.
 * Memory both read and write at any time is shown to the card where it lies (a placed cross-adapter buffer over it). That takes whole granules of
   64 KiB that Windows gave in one piece. The title commits its heap for both processors page by page, so for this mode it is laid out larger and
   committed in granules, and those the card sees are not given back (`system/memory.rs`).
@@ -333,6 +383,23 @@ there before and back behind. The engine's formats 118, 119 and 120 are depth fo
 (The light classes depend on it: a program writes each block's class into a depth texture, and the lighting's draws test for "equal". Without the
 twin whole blocks of 128 pixels stayed dark.)
 
+With `SUSPECT_NATIVE_PC_RENDER_LATE_TWINS=1` (on trial, not measured yet) the twins are not made with the texture, but when shaders are about to write
+it: at the engine's barrier or first use that says so, or with a view the engine made for one draw. Until then views for shaders to write show nothing.
+`Views::shaders_write` makes the twins and has every such view show them before anybody goes on, and recorders copy the runs of views anew that they had
+copied into the ring (`Views::twinned`). Without room on the card they lie in the PC's own memory; without that the texture stays as it is, is not taken
+to be written, and they are tried for again after 120 frames. A picture that goes beside the card, or comes back, leaves its twins behind. That is also how
+twins get back to the card: every 120 frames it is looked whether it has room for such a texture and its twins with 256 MiB beside them, and then the texture
+moves to a new place on the card at the frame's end (`Textures::moves`). The log's `textures:` line says how many MiB of twins were not needed so far, how many
+nobody wrote for 1,200 frames, how long making them took, and how many textures have theirs in the PC's memory. Plan: off in the first beta; on for everybody
+once an RTX 3070 and at least one Radeon have shown neither dark blocks nor broken shadows; one release later the switch goes.
+
+Without that switch every twin has its memory from the start, also those that no shader ever writes. With `SUSPECT_NATIVE_TWINS_FIRST_OUT=1` (on trial, not
+measured) these count least for Windows (`SetResidencyPriority`) on cards with less than 12 GB of their own, and at the first write, before anything uses them,
+as much as Windows has it by itself for what is drawn into (`Tex::twins_count`). One that Windows has moved out by then does not come back for its new rank, and
+is written and read over the bus: hence off by itself. While 64 MiB or more of them are outside, textures nobody shows make room as for anything else ("What
+Windows moved out comes back"), and F3 counts them. Plan: on for such cards once longer sessions with 8 and 10 GB have been faster with it, else it goes, as it
+does if late twins become the rule.
+
 ### What the processor reads
 
 The game's code reads a few textures the card draws (the exposure, what lies under the crosshair, a map's tiles). It lays exactly those out in plain rows
@@ -370,10 +437,20 @@ What is far has its shadow from four other programs (`CS_RTDistantShadowTrace*`:
 `e8c962358d862e3f`), and those take every card as solid. `SUSPECT_NATIVE_FAR_LEAVES=1` puts ours in their place, which make the same test (`FAR_LEAVES` in
 `renewed.rs`; off by default until it was seen in the game, and nothing about its cost was measured). The packs stay as they are: the sources have the
 test behind `#ifdef SUSPECT_NATIVE_FAR_LEAVES`, and without it they give the packs' code byte for byte. These programs read the lists of tiles too, so what they
-bind says too little: ours run only where the pack's code has the digest of that very code, and the log says for how many it has. Three things to know of them:
+bind says too little: ours run only where the pack's code has the digest of that very code. The log says at every start whether they are on, and for how many of
+the four the pack has it (`far trees cast the shadow of their leaves: 4 of 4 programs`, or `off (ours fit 4 of 4 ...)`; `no; ...` where ray tracing or Distant RT
+shadows is off, for then these programs bring no shadow). While they run, a line every 300 frames says how often each was recorded. Six things to know of them:
 
+* To compare them: `0` and `1` at the same place and hour, by day, with woods more than 40 m away, still and in motion, and not in the first start with `1`, which
+  compiles them in play. `SUSPECT_NATIVE_PC_RENDER_TIMES=1` with `SUSPECT_NATIVE_PC_RENDER_TIMES_NAMED=400` names the four `cs=`, which are too short for the
+  usual list. Their sum is not the cost: work that overlaps counts for the later kind. Hold `the graphics queue worked` of both against each other, too, where
+  nothing moves.
+* RX 7000 cards are lost in the sun's near shadows by rays, whose programs open views by what a ray met (`shaders/replace/one_view.hlsli`), and these open three more
+  like that. Nobody has run them on such a card. A pack made with `SUSPECT_NATIVE_RADEON_ONE_VIEW=1` has another form of the four, and keeps it.
+* `FAR_LEAVES_USUAL` in `renewed.rs` turns them on where nobody says, with NVIDIA's cards under Windows alone. With it `Ready::TAG` in `prepare.rs` has to be another,
+  or whoever has everything ready has them compiled in play.
 * Their rays start 4096 back from the shaded point towards the sun and end there. How far a hit is from the point, which the level of the leaf's texture goes by,
-  is what is left of the ray (`sun_far_radius`), not how far it came.
+  is what is left of the ray (`sun_far_radius`), not how far it came. How large the point is on the screen does not count: if far woods shimmer, look there first.
 * They have no angle of the sun, for each ray goes to its middle; the level is chosen by its true one, 0.00465, as the near ones choose by theirs.
 * What it costs: a record without a cutout is told by one word more. A card's hit reads its record, three corners and one texel, and a ray that finds a gap goes on, so
   woods take longer rays.
@@ -423,6 +500,15 @@ light 1.16, with none at all 1.21, against 0.85 for both. Evening out young ligh
 the picture new each frame, takes 1.7 ms where it took 1.1, and a picture that is all new 2.0 where it took 1.2 (`what_new_light_takes_of_the_card`). NVIDIA's cards had the translated program in their pack until version 5; it has a form with its views
 at registers now (`.compute.tabled`). Nobody has yet looked at leaves with it in the game.
 
+Each point reads those round it for itself there, up to four textures each, though the points of a group (8 by 4) mostly want the same: for nine points 256 places
+that are 96, for twenty-five 768 that are 320. With `SUSPECT_NATIVE_LIGHT_ROUND_ONCE=1` (NVIDIA's cards under Windows; off, `LIGHT_ONCE_USUAL` in `renewed.rs`) another form of
+the same program runs, made with `-DSUSPECT_NATIVE_LIGHT_ONCE`: where that is fewer places than a group's points ask for (from 14 points on for twenty-five each, from 13 for
+nine), the group reads each place once into its memory, and every
+point adds up from there the same places in the same order (`light_round_once`). For twenty-five points it does so in two halves, one below the other, which takes 5 KiB of
+that memory and not 10. Points outside the picture and in the sky go on beside the others until all have added up, as a group has to wait whole. `what_a_group_reads_once_says_the_same` compares what
+both forms write, `what_new_light_takes_of_the_card` what they take. With the variable set, to 0 too, the lines of the card's time name `cs=34fb51b8a0312e82` whatever it takes.
+It was not measured in the game yet.
+
 ### Textures nobody writes
 
 The engine gives up few of the textures it draws into: what the map, a photograph or a lamp in some room once needed keeps its memory. In long sessions of
@@ -442,6 +528,20 @@ textures nobody wrote for 3,600 frames are copied into the PC's own memory, 32 M
 their slots show the new one from then on, so whoever still reads it finds the same picture, only more slowly. Once something is written into it, or copied out
 of it, it lies on the card again at that frame's end, and it stays there twice as long each time. The log's line of the textures says how many lie beside the
 card, how many went and came back, and how many were written too late: by a list that still had the one before, whose bytes are lost. That was never seen.
+They go as long as a sixteenth of the PC's memory stays free (1 GiB of 16, and never more than 2 GiB) and Windows can promise 2 GiB more. (With 2 GiB free
+there is hardly ever room on a PC with 16 GB: the textures kept for later take what there is up to that, and give way to these.) Everybody else goes on
+leaving 2 GiB free, and what these pictures have of them counts as free there (`limit.rs`, `fits`), or the budgets for the engine's textures would not grow
+again once the card has room. The line says how often a full card had none to give and how often the PC had no memory for them. On graphics inside a
+processor none go: beside the card is the same memory there.
+
+Two sessions with 3.2.0 and 3.2.1-beta1, whose line for the PC's memory was still 2 GiB, ended with 440 MiB over with (RTX 3070, 3840x2160) and 281 (RTX
+2060), and none had gone. Two trials have them go sooner; nobody has measured either. With `SUSPECT_NATIVE_OLD_PICTURES_SOON=1` they go when less than a tenth
+of the card's memory is left (512 MiB at the least) beside the textures that are only kept for later, where the budget for the engine's textures begins to give
+way (`card_memory_left`), and as before when less than 256 MiB is. With `SUSPECT_NATIVE_OLD_PICTURES_GROWTH=1` the 2 GiB of Windows' may be what its page files
+can still grow by, as long as it can promise 512 MiB as things are. (A picture's place on the card counts there already, `promise.rs`, so for good it takes no
+more.) The line says how much went only for the one and only for the other. How long nobody wrote them and the pace are the same: some are written again after
+minutes (108 MiB of them within 14 seconds in a session at 3840x2160), and all that are come back at the end of that frame, however full the card is. The plans
+for both are in `docs/environment-variables.md`.
 
 ### Steady indirect light
 
@@ -461,6 +561,13 @@ by day on an RTX 3070, and the operations of DXIL in its code and in the short o
 
 That two programs declare the same registers does not say that the registers show the same: `f0c91b4d2578f5bf` there takes its views in another order than here. So
 what each register is read for was compared in both codes before one came in.
+
+Whether they answer the same, `renewed/short.rs` asks without the game: it runs the pack's and the short one on the same made-up inputs, bound as the pack's
+binding data says, compares all they write (a list whatever its order, a number with the furthest it is off and where) and has the card time both in turn.
+Its tests want a pack: `SUSPECT_TEST_PACK=<render.pack>` and `cargo test --release -p suspect-pc --lib renewed::short -- --ignored --nocapture
+--test-threads=1`. WARP goes first, and the card only where no more than one value in a hundred (or eight, of few) is off there; what is off on either is in the last
+line, and a program that binds what the test does not know counts as not tried. `488b12f581b37bfc`, `117143a278e9a631` and `2f03a2df10503cef` want waves of 32, and
+with a WARP that has none so wide they are tried on the card alone. Made-up inputs are not the game's: the frame's time and its picture are still to be compared.
 
 One of the renewed programs the player can turn on: `steady_light` (F1 > Lighting, "Steady indirect light", off by default, at the next start; on NVIDIA's cards under Windows alone). It is the temporal
 resolve of the indirect light (`34fb51b8a0312e82`) with the rules of `shaders/replace/gi_steady.hlsli`, after Beer: at least eight frames of history
@@ -591,11 +698,17 @@ Windows ranks what is drawn into by its size, so small pictures are the first of
 and the memory of the engine's buffers, which then gets its rank before it gets its place: heaps of 1 MiB are given back and made anew by the thousand, and one made while the
 card is full may land beside it. On trial, not measured in the game. That the buffers were outside is likely: two players' cards of 16 GB, slow with 256 MiB and more outside, took 2 to 5
 times as long for draws and 2 to 6 times for those into a depth buffer alone, while Ray Reconstruction and the programs that only read pictures hardly changed, and the card
-used a third less power at 98 % busy. The line of the engine's memory says how many heaps were made with the card all but full.
+used a third less power at 98 % busy. The line of the engine's memory says how many heaps were made with the card all but full, and how many MiB of them had
+their place before their rank. That is so for all heaps without `2`, until the other order has been measured on NVIDIA's and AMD's cards. If Windows refuses
+such a heap its place, it is made as the others are, and the log says so once.
 
 `SUSPECT_NATIVE_FILES_FIRST_OUT=1` goes about it from the other end, on cards with less than 12 GB: every heap of the files' textures gets the rank "low" as it is made (`files_card.rs`, `new_heap`),
 under all else that is in use and over the pictures nobody uses any more (`stale.rs`). Nothing gives those heaps another rank later, and no picture that is drawn into can lie in one: they are made for
 textures that are not. On trial, off by itself, not measured.
+
+`USUAL` in `stale.rs` and `FIRST_OUT` in `files_card.rs` say what cards with less than 12 GB of their own do where the two variables say nothing. They go
+together in every way, for no memory has a rank from both: what nobody uses counts least, then the files' heaps (with the one), what is drawn into and the buffers,
+and what the other keeps. The log says when the renderer starts which of them are on.
 
 Graphics inside a processor has no memory but the PC's, and all of it would pass for moved out: nothing of this runs there.
 
@@ -908,6 +1021,13 @@ functions of both kinds of contexts), `shaders/rays.hlsl`.
   nothing of ours beside them. Each four end in a wait of the whole card: one frame indoors had 351 builds in two calls, so 87 such waits more. What it
   costs there is not measured, and neither the lost cards nor the number four were tried by us. `SUSPECT_NATIVE_BUILDS_AT_ONCE` is for whoever has such a
   card, or a Steam Deck, and is to go again once they have said what it does.
+* **The bench** (`Rays::bench_for`) holds what a batch of builds needs while it is under way: unpacked triangles, the builder's notes, sizes. Nothing on it
+  outlives the batch, so the threads that record for the graphics queue need no more than one between them: a batch puts a barrier for everything that went before
+  in front of itself. It has 64 MiB, and 32 MiB more at a time once a build asks for more than there is. A recorder has it from the first build of a list to that list's
+  end. One that was outgrown is freed when nobody has had it for six frames; frames in which a list that was begun does not end are left out (`Ends::sure`). Contexts of
+  compute queues, whose lists run beside all others, each have one for themselves, from 32 MiB on. The log's `structures:` line says how many there are, their
+  bytes, and the most that one build needed. On AMD's and Intel's cards every recorder has its own, as nobody has seen the one there. `SUSPECT_NATIVE_PC_RENDER_ONE_BENCH` says it for every card (`0`, `1`), as the way back and
+  to compare, and goes once an RTX card, a Radeon and an Arc have shown whole reflections and shadows without it.
 * **What cannot be built** becomes an empty structure and is counted, so that rays come through.
 * **An entry's address says nothing about which structure it is.** The engine keeps its entries (one a structure) in two pairs of hash tables and
   carries those in use over from one half to the other each frame, so the place an entry stood in belongs to somebody else soon after. What was not
@@ -1095,6 +1215,15 @@ tick waited for one frame too many, and the card stood, again and again. At 2560
 through, for 38.2 to 36.5 frames of the engine's a second. While Streamline makes the pictures its own sleep is asked. On a card that is not NVIDIA's
 there is no wait, as before.
 
+`SUSPECT_NATIVE_REFLEX_OWN_WAIT=1` (a trial, off by itself, not measured yet) has ticks wait by our own reckoning without such pictures too, with `reflex` on an NVIDIA card
+at "on". The card is to have its next lists always, for which a tick begins a little sooner than the driver would have it: some more frames where nothing but the card
+holds them back, and mouse and pad seen 3 to 4 ms later. The reckoning knows more then, with pictures of ours as well. Where a limit of frames a second or a present that
+does not come back holds the card's feeder, the card's rest is not taken for hunger. With a limit a tick begins as late as its frame just comes to its turn, which the clock
+of `render/pace.rs` knows. And the lead ends at what a frame was measured to take until all its lists are given, so that frames longer than 33 ms leave the card none too few.
+No tick waits longer than 60 ms, but for frames longer than 40, the card's or a limit's: there it may be a frame and a half, or the frames pile up before the card.
+The driver keeps the wait with `boost`, while Streamline has the mode, and while presents wait for the screen (`sync_interval`, `SUSPECT_NATIVE_PACE`). The line `lead:` in the
+log says who saw to the wait, and has the same figures for either, so that two runs can be compared.
+
 What the player wants of the finished picture stands in `laid.rs`, and the same draw does it. `exposure` multiplies the light of the engine's picture, on a
 screen in HDR in nits, on another one with a gamma of 2.2; the interface and the panels stay as they are. `color_temperature` multiplies
 red and blue of the same light, one up and one down, so that grey stays as bright as it was. `hud_scale` and `hud_placement` are for the radar: the
@@ -1161,6 +1290,7 @@ has and comes when the world has been calm for three seconds, as at the start: N
 The queue for graphics is then the one behind Streamline's, and the window has four buffers, made by its factory. Before each present it is told the frame's
 constants (camera, jitter, scale of the movements) and given depth, movements and the picture without interface and panels, if there are any over it. Reflex and its
 markers go through it, and Reflex is on while it generates, whatever the setting says. It rests while another window is in front, in menus, films and loads.
+With `SUSPECT_NATIVE_FG_BEHIND=1` (on trial, off by itself) another window in front stops it only once the game's is put away or covered, and never while something measures.
 
 What fails at the start leaves all of it to ours. A failed present, buffers that are refused, or 60 frames one after the other that should have had pictures and
 got none, do so while the game runs: the window's buffers are made anew without it. So does a Streamline that stands still again and again: five times in a minute
@@ -1181,7 +1311,7 @@ place. It needs the frame's depth and movements: they are copied where the engin
 nothing for it while the engine's own upscaler makes the picture. NVIDIA's `nvngx_dlssnr.dll` is the player's: it is looked for (`render/nvidia_files.rs`)
 where `SUSPECT_NATIVE_DLSS_PATH` says, in `dlss` beside the program, beside the program, and in the folder `suspect-native.exe get-dlss` fills; a signed one goes first.
 With frame generation on, it comes first: the pictures between are made of its answer (`screen_generated.rs`), and both use one copy of depth and movements.
-If the card's device is lost after the model has worked, the next start turns the option off and says so in the log and the settings' menu. (Not if the report of the lost card names a program that another option brings: then that option goes back to its default instead. So far that is `rt_local_shadows`, whose two programs for the shadows of hair the card was lost at.)
+If the card's device is lost after the model has worked, the next start turns the option off and says so in the log and the settings' menu. (Not if the report of the lost card names a program that another option brings: then that option goes back to its default instead. So far that is `rt_local_shadows`, whose two programs for the shadows of hair the card was lost at. Nor if the record says that the card stopped in lists of ours alone: the model is in the present's list, which is told as another. Only a start that keeps the record can say so, with the variable set or after a lost card: not the first that loses it, and not the one that keeps the address alone, so there the model is turned off all the same.)
 If file, card or driver will not do, the log has one line that says which, and the picture stays as it is.
 The file of the same name that Darner's releases come with is refused by NGX, so it is called past NGX (`render/neural_direct.rs`), as Darner does. It is
 looked for in the folders above, then in the game's folder beside `suspect-native.exe` and in `dlss5-compat` there. The calls go through `darner_nvngx.dll`, which
@@ -1230,8 +1360,18 @@ when the usual time and the longest of all are taken away, the card's memory aga
 again what it learnt). Then what the PC did meanwhile: the longest of the engine's last ticks and how much of it its thread was
 at work (`tick.rs`), and (`meanwhile.rs`) how many processors this program and all others had, the pages Windows put in place for it and what it read. Many
 pages at once mean memory that was taken away or is new; a tick mostly not at work waited for somebody. `compiling programs`: a pipeline that was not on disk; `programs from disk that stood still`: Windows'
-lock; `lines for the log`: the many lines every 300 frames; `waiting for the textures' books`: a thread had to wait for another one that had them, for
-example while textures nobody shows were let go (`files.rs`, `trim`).
+lock; `copies and mappings ahead of those`: the part of `handing lists over` that is ours ("Without Resizable BAR"), and not the driver's call; `lines for the log`: the many
+lines every 300 frames; `waiting for the textures' books`: a thread had to wait for another one that had them, for
+example while textures nobody shows were let go (`files.rs`, `trim`); `waiting for the game's files`: a thread of the engine's stood still until what it
+reads was there (PC_SYSTEM.md, "Files"). That one is not taken away from what is unexplained: threads that only load stand still so too, and the frame may not
+have waited for any.
+`waiting for the books of the card's memory`: a thread needed what `space.rs` keeps under its one lock while another had it, for example to map memory.
+
+Most of those waits are on threads that record or load, and a tick does not wait for them. So the sums are kept once more for the threads that make the
+ticks: the one that has them (`tick.rs`), and the workers that do its jobs (`engine/jobs.rs`: whoever has asked one of the two large pools for a job in vain).
+Every 300 frames a line that begins `the engine's ticks:` has what held up the one, and all of the others together, of each kind with how often and the
+longest; and a long frame's line says `the longest of those on a thread that makes the ticks`, of its own time and of the two frames before, for what a tick made
+is shown later. If nothing is there, ours did not hold the tick up. (Kinds that lie in others, as mappings do in `buffers`, are in both.)
 
 If next to nothing is there, the engine itself was slow. `SUSPECT_NATIVE_PC_RENDER_LOOKS=1` shows with what (`render/looks.rs`): a thread waits for the next picture,
 and when that is late it looks at the stacks of all threads, every eight milliseconds until the picture is there. Each is stopped for some microseconds
@@ -1272,6 +1412,14 @@ was lost, so the log can still name them then.
   `=0`: never.
 * "the card worked 28.3 ms for a frame" in the regular lines (`work.rs`): with a limit of the frame rate, a card that needs longer and longer shows in nothing else.
 * "between lists it stood 5.1 ms (38.2 at once) ..." behind that: how long the graphics queue stood for a frame, and the longest at once. "with no list there": it was given its work late. "behind a word of the engine's", "behind memory": it had to wait for the processor's word, or for memory and what was written there. "with a list there and nothing of ours to wait for": something else had the card (generated pictures, the driver, Windows, other programs).
+* "recording: 300 frames of 75 jobs; ..." (`engine/order.rs`): when a frame's recording jobs were all done, how long it was from then until the next frame's first one was queued
+  and how much of that lay before the frame's end, which job was the last, and which take longest. Behind that:
+  how long a thread was without a job from the end of one until it had the next (threads that sleep because there is none do not count), and how much of that it was
+  at work. It may end the engine's lists there and ours, so a long time by itself says nothing. What it was not at work it waited, for a processor or a lock: that,
+  times how often a frame, shared among the recording threads, is the most `SUSPECT_NATIVE_PC_RECORDERS_STAY_UP` can save between two jobs. (What it may save
+  where a thread is woken for a frame's first job is not in it.) And how long the thread that draws took from a frame's end until it queued the next one's first
+  job, and how much of that it was at work: what is missing it waited, for the engine's own thread, for the card or for a processor. (With what lay before the frame's
+  end that is all of the time between the two frames' jobs; what the thread did in that first part nothing says.) All of this is counted with every switch off too.
 * `shot` also writes `<shot>-list.txt`: each draw and dispatch with its programs and what was bound, the order the lists ran in (`RAN`) and what was
   left out (`LEFT OUT`). `t2.5=` is entry 5 of the table in slot 2; `n2.5=` one a program takes by its number alone.
 * `SUSPECT_NATIVE_PC_RENDER_LOOK=<hash>+<hash>` with a `shot`: `<shot>-look.txt` says from where in the engine such a program was called (`called from`), and has
@@ -1281,7 +1429,7 @@ was lost, so the log can still name them then.
   The word `rays` among the hashes keeps all that rays can hit: each list of instances (`-top-<address>.bin`, 64 bytes an instance), every
   structure's line (`-structures.txt`), what became of each since the start (`-past.txt`), the corners of every triangle (`-corners.bin`) and
   where each structure's are (`-places.bin`).
-* `SUSPECT_NATIVE_D3D12_DRED=1` (by itself in the one start after a lost card, where a frame takes the card about a fifth longer, without the slow look at ray lists, not under Wine, where the record stays empty and each draw takes four times as long; `0`: never): when the card is lost, the host's failure line says which command of which of our lists it was at, by name (an indirect one with the size the card read for it, but no mesh draw under `SUSPECT_NATIVE_MESH_REST=1`), and what other list (the window's, Streamline's) it stopped in (`crash.rs`:
+* `SUSPECT_NATIVE_D3D12_DRED=1` (by itself in the one start after a lost card, where a frame takes the card about a fifth longer, without the slow look at ray lists; if the card is lost in that one too, the next has `faults`, the address alone, which costs next to nothing, and so on by turns; not under Wine, where the record stays empty and each draw takes four times as long; `0`: never): when the card is lost, the host's failure line says which command of which of our lists it was at, by name (an indirect one with the size the card read for it, but no mesh draw under `SUSPECT_NATIVE_MESH_REST=1`), and what other list (the window's, Streamline's) it stopped in (`crash.rs`:
   a marker in front of every draw, dispatch and build), and the address it could not read, if it kept one, with what lies there and what went
   lately. (Windows' system log has the driver's own record beside it, source `nvlddmkm`: the same `ESR` address in two losses is the same
   instruction. Each start writes what is there of the last three days into the log, "Windows' list of events: ...", so the start after a lost card
@@ -1316,6 +1464,7 @@ was lost, so the log can still name them then.
 | `SUSPECT_NATIVE_PC_RENDER_PIPELINES=<n>` | so many pipeline states stay at the most, whatever memory the PC has (few of them: a test of taking away and making again) |
 | `SUSPECT_NATIVE_CARD_RESERVE_MB=<n>` | so much of what Windows gives the game of the card stays free before its memory counts as short (768 to 4096; without it 768), and textures nobody shows leave as much more |
 | `SUSPECT_NATIVE_CARD_BUDGET_MB=<n>` | the game takes no more of the card's memory than this (4096 to 22528; F1 has a step about 1 GB below what a card of 6, 8, 10, 12, 16, 20 or 24 GB has) |
+| `SUSPECT_NATIVE_SHARED_MEMORY=1` | graphics inside a processor count with what they share with the PC, up to half of the PC's memory and 8 GiB (`card.rs`, `counted`), and fewer programs compile at once there; without it they are a card with no more memory than they call their own, often 128 MiB. Not seen on such a PC yet |
 | `SUSPECT_NATIVE_RRB=1` | textures of the files that the card has no room for lie in the PC's memory |
 | `SUSPECT_NATIVE_PIPELINE_RELEASE=0` | no pipeline state is taken away while the game runs, however many there are |
 | `SUSPECT_NATIVE_FOG_FILTER=1` | the pattern in fog and smoke is evened out (`smooth/fog.rs`) |
@@ -1325,17 +1474,20 @@ was lost, so the log can still name them then.
 | `SUSPECT_NATIVE_PC_RENDER_DRAIN=<programs>[:n]` | mesh draws of these programs (16 digits each, commas between them, or `all`) go one after another, or `n` at once: for a card that hangs in a long run of them (`drain.rs`) |
 | `SUSPECT_NATIVE_MESH_REST=<0\|1>` | a plain pipeline that draws nothing takes a mesh pipeline's place in a list before anything but a mesh draw is recorded, and the mesh pipeline comes back behind the barriers of its next draw (`1`), or it stays in place (`0`): for an Arc B580 that stopped (`0x887A0006`) with one left there (`mesh_rest.rs`). `1` by itself on Intel's cards alone |
 | `SUSPECT_NATIVE_LIST_CUT=<n>` | a long list of ours goes on in the next one, which runs right behind it, once it holds so many units of 256 bytes: 4 a draw or a dispatch, 16 a mesh draw that puts its pipeline in place, 10 a copy or a clear, 4 a ray structure's build, 1 a barrier; `0`: never. The driver of an Arc B580 goes wrong behind the first 64 KiB of a list's memory (`recorder.rs`, `list_cut`). By itself 256 on Intel's cards, on the Arc A series only in our own loops over many structures and copies, and 0 on every other card |
-| `SUSPECT_NATIVE_DEPTH16_AS_32=<0\|1>` | the title's 16-bit depth textures are made in 32 bits (`depth16.rs`): an Arc B580 stopped on reads of arrays of 16-bit shadow maps. `1` by itself on the Arc B series alone |
+| `SUSPECT_NATIVE_DEPTH16_AS_32=<0\|1>` | the title's 16-bit depth textures are made in 32 bits (`depth16.rs`): an Arc B580 stopped on reads of arrays of 16-bit shadow maps. `1` by itself on Intel's cards but the first kind (Arc A and its like) |
 | `SUSPECT_NATIVE_MASKED_BLEND=<0\|1>` | a colour target the engine masks whole is written with what it holds already, and the picture is the same (`pipelines.rs`, `holds_masked`): Intel's compiler leaves a target out that nothing is written to, and goes wrong. `1` by itself under Windows on Intel's cards but the first kind (Arc A, Core Ultra 100 and 200H). These pipelines have names of their own on disk, so a change of it compiles them once more |
 | `SUSPECT_NATIVE_RAYS_EMPTY_APART=<0\|1>` | the ray structure with nothing in it has memory of its own (`rays.rs`). `1` by itself on Intel's cards alone |
 | `SUSPECT_NATIVE_PC_RENDER_RAW_KEEPS=screen,earlier,bright` | with raw reflections: which of these stay as the engine has them, one or more, to find where a fault comes from: rays of screen space, earlier frames, and samples as they are, without our work on how bright they are (`rr/filters.rs`, `rr/energy.rs`) |
 | `SUSPECT_NATIVE_PC_RENDER_LEARN=0` | tells the driver every second that what it learnt about the programs is of no use any more. It does not stop the driver's own threads: on an RTX 2070 Super they worked as much as before (`driver.rs`) |
-| `SUSPECT_NATIVE_DRIVER_ASIDE=<0\|1>` | what the driver compiles behind the game goes on on the slow cores of a processor that has two kinds, in Windows' efficiency mode; by itself where there are four of those or more, with `1` where there are fewer too. Nothing is moved on a processor of one kind of core, and no other thread anywhere (`driver_aside.rs`) |
+| `SUSPECT_NATIVE_WORKER_STACK_MB=<1 to 1024>`, `=0` | how large the stack is of the threads that pipelines are made on, in play and before it (64), or that it is the 2 MiB Rust gives any thread (`driver.rs`, `thread`): the driver compiles on it. The threads it goes on compiling on by itself are Direct3D's, with the stack that gives them |
+| `SUSPECT_NATIVE_DRIVER_ASIDE=<0\|1\|one>` | what the driver compiles behind the game goes on on the slow cores of a processor that has two kinds, in Windows' efficiency mode; by itself where there are four of those or more, with `1` where there are fewer too. Nothing is moved on a processor of one kind of core, and no other thread anywhere (`driver_aside.rs`). `one` is a trial for any processor: all of it goes on on the last processor this program may use (a slow one if there are any), in efficiency mode and at the lowest priority, so one of those threads runs at a time. While a draw waits for a pipeline they are as they were, for one of them may have the lock of Windows' file; within five seconds they are back. The log says once a minute how many are there, how many milliseconds a second they worked and how often they were let go. Not measured yet |
 | `SUSPECT_NATIVE_PC_SCALE=<0.2 to 1>` | how much of the output's width and height the title draws itself under its own upscaler (`scale.rs`). Its own is two thirds: 1706x960 for 2560x1440. 1 draws every pixel |
+| `SUSPECT_NATIVE_PC_SCALE_TILES=1` | what the title draws under its own upscaler is cut to multiples of 16 pixels, 1696x960 for those 1706x960: to see whether small blocks on skin beside clothes go with it. All of the output is not cut. Not tried yet, so off |
 | `SUSPECT_NATIVE_PC_RENDER_GROUPS=1` | the log says how many groups the particles and the sorted rays of reflections ask for ("Too many groups") |
 | `SUSPECT_NATIVE_PC_RENDER_GPU_UPLOAD=0` | Windows is taken not to have heaps of the card's that the processor writes, to try those of NVIDIA's driver (`SUSPECT_NATIVE_CVV=1`), or copies in their place |
 | `SUSPECT_NATIVE_PC_RENDER_GPU_UPLOAD=buffers` | only buffers are written into the card's memory in place, the frames' data lies beside it: tells which of the two a wrong picture comes from |
 | `SUSPECT_NATIVE_VSYNC=1` | every present waits for the screen's refresh (as `sync_interval`) |
+| `SUSPECT_NATIVE_REFLEX_OWN_WAIT=1` | ticks wait by our own reckoning, and not by the driver's, without pictures of ours too (a trial; see "Reflex") |
 | `SUSPECT_NATIVE_NO_TEARING=1` | presents are left to the desktop, which shows them with the refresh; pictures of Streamline's frame generation wait for the refresh, where it says that they can |
 | `SUSPECT_NATIVE_PERF_OVERLAY=simple`, `=full` | the figures (F3, F9) are there from the start |
 | `SUSPECT_NATIVE_ANISO=<0 to 16>`, `SUSPECT_NATIVE_ANISO_ALL=0` | samples for surfaces seen at a slant (16); only where the engine's sampler asks for several itself. The paint of cars with a pattern never takes more than the engine asks for (`samplers.rs`, `DESCRIBED`) |
@@ -1343,6 +1495,11 @@ was lost, so the log can still name them then.
 | `SUSPECT_NATIVE_PC_RENDER_RAYS=0` | no structures for rays are built: all are empty |
 | `SUSPECT_NATIVE_PC_RENDER_HAIR=0` (F1: Finer hair with DLSS) | strands of hair two drawn pixels wide at least and blurred, as the title has them, with DLSS too. Without it: one pixel where DLSS makes the picture, and no blur close by (`render/hair.rs`) |
 | `SUSPECT_NATIVE_PC_RENDER_NEAR=0`, `=1` | targets and depth rest in `COMMON` also with AMD's cards, or in the graphics queue's own layout with any card ("Where targets and depth rest"), to compare |
+| `SUSPECT_NATIVE_PC_RENDER_LATE_TWINS=1` | a trial: depth textures begin without the twins for shaders' writes, and take their memory with the first one ("Textures", with the plan for it) |
+| `SUSPECT_NATIVE_TWINS_FIRST_OUT=1` | a trial, on cards with less than 12 GB: the twins for shaders' writes that none wrote yet are the first that Windows puts away ("Textures", with the plan for it) |
+| `SUSPECT_NATIVE_OLD_PICTURES_SOON=1` | a trial: pictures nobody writes any more go to the PC's memory before the card is full ("Textures nobody writes") |
+| `SUSPECT_NATIVE_OLD_PICTURES_GROWTH=1` | a trial: they go there as well where Windows can promise the memory only with larger page files (as above) |
+| `SUSPECT_NATIVE_PC_RENDER_ONE_BENCH` | `0`: each recorder builds structures for rays in memory of its own, as before 3.3.0 (usual on AMD's and Intel's cards); `1`: all in the same ("The bench") |
 | `SUSPECT_NATIVE_PC_RENDER_TIMES=1`, `=2`, `=0` | the card's clock for all frames, or for none (else a few of every 3,600) |
 | `SUSPECT_NATIVE_PC_RENDER_TIMES_NAMED=<n>` | how many kinds of work it names (36, and 14 kinds of draws) |
 | `SUSPECT_NATIVE_BUILDS_AT_ONCE=<n>` | a test, for RX 6000 cards and the Steam Deck alone: so many structures for rays are built beside each other at the most (4), `0` as many as there are, with our own programs beside them too (two different tests). Try 32 first. The card may be lost with more than 4 |
@@ -1354,7 +1511,14 @@ was lost, so the log can still name them then.
 | `SUSPECT_NATIVE_D3D12_DEBUG=1` | the debug layer of Direct3D (very slow) |
 | `SUSPECT_NATIVE_FRAMES_ON_CARD=0`, `=1` | where what the processor writes goes by copies (no Resizable BAR, or Windows gives no such memory): `0`, the card reads the frames' data that the processor reads too over the bus, and not in its own memory (`mirror.rs`); `1`, in its own memory on cards that are not NVIDIA's too. Under Wine with Resizable BAR `0`: all of the frames' data is ordinary memory, as it was there before |
 | `SUSPECT_NATIVE_PAGES_ON_CARD=0`, `=1` | where what the processor writes goes by copies, and only with the line before: `0`, the card reads the pages that contexts fill while they record over the bus, and not in its own memory (`filled.rs`); `1`, in its own memory on cards that are not NVIDIA's too |
-| `SUSPECT_NATIVE_COUNTS_ON_CARD=1` | on trial, where what the processor writes goes by copies: the frame heap that only the card writes (counts, lists and arguments of draws, 16 MiB) is memory of the card's own (`counted.rs`), on any card |
+| `SUSPECT_NATIVE_COPIES_RANK=0`, `=1` | where what the processor writes goes by copies, by itself only on NVIDIA's cards under Windows with 12 threads or more; `=1`: on any PC, `=0`: on none. Whoever sends them goes before the engine's threads as long as he does (`carry.rs`) |
+| `SUSPECT_NATIVE_COPIES_WATCH=1` | on trial, where the frames' data goes by copies: of the lasting data only the pages Windows saw written are copied each frame, as with Resizable BAR (`space.rs`, `row_by_copies`) |
+| `SUSPECT_NATIVE_MARKS_AHEAD=0`, `=1` | where the frames' data has its like on the card, by itself only on NVIDIA's cards under Windows with 12 threads or more; `=1`: on any PC, `=0`: on none. What the engine is done with goes there while it still records, not only with the next lists (`carry.rs`, `something`) |
+| `SUSPECT_NATIVE_COUNTS_ON_CARD=0`, `=1` | where what the processor writes goes by copies, by itself only on NVIDIA's cards under Windows; `=1`: on any PC, `=0`: on none. The frame heap that only the card writes (counts, lists and arguments of draws, 16 MiB) is memory of the card's own (`counted.rs`) |
+| `SUSPECT_NATIVE_COPY_ROOM_SHARED=0`, `=1` | where what the processor writes goes by copies, by itself only on NVIDIA's cards under Windows with 12 threads or more; `=1`: on any PC, `=0`: on none. Lists of copies share the memory their bytes wait in, and none is made or let go behind a lock ("Memory", "Without Resizable BAR") |
+| `SUSPECT_NATIVE_COPY_BYTES_FIRST=1` | a trial, there too: the copy of what a thread writes is noted when its bytes are there, so that whoever sends does not wait for one that writes ("Memory", "Without Resizable BAR") |
+| `SUSPECT_NATIVE_COPIES_PROMISED=0`, `=1` | there too, by itself only on NVIDIA's cards under Windows with 12 threads or more; `=1`: on any PC, `=0`: on none. Lists are handed over while their copies are still put together, and the card waits for them ("Memory", "Without Resizable BAR") |
+| `SUSPECT_NATIVE_PC_LIGHT_LIST_PART=1`, `=count` | a trial: of the list of the lights' grid only the numbers go to the card that the engine wrote; `count`: all goes as before, and the log says how many those are and which buffers go whole ("Memory") |
 | `SUSPECT_NATIVE_VKD3D_APP_CACHE=1` | a trial, under Wine: vkd3d-proton gives us what the driver compiled of a pipeline, to be kept (`render/vkd3d.rs`; with RADV on RDNA2 the same drew corrupted geometry in Classic) |
 | `SUSPECT_NATIVE_D3D12_DRED=1` | when the card is lost: which command of which list it was at, by name, and of what size an indirect draw or dispatch was; every instance of a ray list is looked at (slow) |
 | `SUSPECT_NATIVE_PC_RENDER_SWAP=<folder>` | `<hash>.<stage>.dxil` in it run in the place of the pack's |
@@ -1366,6 +1530,10 @@ was lost, so the log can still name them then.
 | `SUSPECT_NATIVE_PC_RENDER_WINE_LIMIT=1` | under Wine, vkd3d-proton keeps its limit for the card's memory the processor writes to (a sixteenth of all); without it Darner adds `no_upload_hvv` to `VKD3D_CONFIG` before the first device (`wine.rs`) |
 | `SUSPECT_NATIVE_PC_RENDER_TEXTURE_HEAP=8` (or `16`) | the files' larger textures lie in heaps of that many MiB, not 32 ("The files' textures") |
 | `SUSPECT_NATIVE_PC_RENDER_WATCH=<width>x<height>x<format>` | logs every call, in every frame, that writes a texture of this size and format of the card's |
+| `SUSPECT_NATIVE_PC_JOB_ORDER=0` | the recording jobs are taken in the engine's order, by threads of the rank it gave them (`engine/order.rs`) |
+| `SUSPECT_NATIVE_PC_JOB_LOOK=<microseconds>[x<workers>]` | how long a worker of the engine's that finds no job looks on before it sleeps (30), and how many may at once; `0`: not at all; several with commas between them take turns of ten seconds (`engine/jobs.rs`) |
+| `SUSPECT_NATIVE_PC_RECORDERS_STAY_UP=0`, `=1` | by itself on NVIDIA's cards under Windows without Resizable BAR and with 12 threads or more, but not with `SUSPECT_NATIVE_COPIES_PROMISED=0`; `=1`: on any PC, `=0`: on none. A thread that has recorded a job keeps the engine's highest rank, and asks for its next job from there; without it, it goes back below the engine's workers behind each one (`engine/order.rs`) |
+| `SUSPECT_NATIVE_PC_DRAW_STANDS_UP=1` | on trial, not measured: the thread that draws, which cuts the frame into the recording jobs, has the engine's highest rank; without it, the one the engine gave it. Most likely it saves nothing, as Windows lifts a thread it wakes anyway: only a trace of what Windows runs says how long that thread is ready and has no processor, and under 0.5 ms a frame this goes (`engine/order.rs`) |
 
 ## Its neighbours
 
@@ -1397,7 +1565,7 @@ list of ours where they stand.
 | `ray_reconstruction` | `SUSPECT_NATIVE_RR` | DLSS takes the noise out of traced light too (`rr.rs`): `off` if not set |
 | `rr_preset` | `SUSPECT_NATIVE_RR_PRESET` | the model for that, a letter: the library's own choice if not set |
 | `rr_raw` | `SUSPECT_NATIVE_RR_RAW` | from the next start, with that: the four programs behind the reflections in their raw forms (`render.raw.pack`: random numbers of its own for every pixel and frame, no ray left out), and the picture cleaned for the library (`rr/light.rs`): `off` if not set |
-| `dlss_preset` | `SUSPECT_NATIVE_DLSS_PRESET` | DLSS's model, a letter: M if not set, and K at the full size; on an RTX 20 or 30 K in Quality and Balanced too, M is much slower there |
+| `dlss_preset` | `SUSPECT_NATIVE_DLSS_PRESET` | DLSS's model, a letter: M if not set, and K at the full size; on an RTX 20, 30 or 40 K in Quality and Balanced too, M is much slower there |
 | `fsr4_int8` | `SUSPECT_NATIVE_FSR4_INT8` | from the next start: FSR with the player's `amd_fidelityfx_upscaler_dx12.dll` in `fsr4-int8` in the Darner folder (`SUSPECT_NATIVE_HOME`, else `%LOCALAPPDATA%\suspect-native`), in a copy of AMD's folder, whichever of those below that is |
 | `upscaler_sharpening` | `SUSPECT_NATIVE_SHARPENING` | how much the picture is sharpened after it (`sharpen.rs`), 0 to 1: 0.2 if not set. Nothing with the engine's own |
 | `upscaler_sharpener` | `SUSPECT_NATIVE_SHARPENER` | with what after DLSS: `rcas` or `cas` |
@@ -1423,7 +1591,7 @@ What FSR gets besides the picture, its depth and its movements:
 * **The engine's exposure**, only with `SUSPECT_NATIVE_FSR_EXPOSURE=1` and not tried in the game yet: a second byte of the same object has FSR find the exposure by itself.
   Without it the engine passes its own, which wants its pre-exposure taken by 9.6/1024 (both by PengVIn).
 
-What DLSS gets instead of the engine's picture, if the player asks for it with `SUSPECT_NATIVE_CALM_REFLECTIONS=1` (off by itself):
+What DLSS gets instead of the engine's picture, if the player asks for it (F1: Calmer reflections with DLSS, at once; `SUSPECT_NATIVE_CALM_REFLECTIONS=1` at the start; off by itself):
 
 * **A picture without points that flash** (`calm.rs`, `calm.hlsl`). On shiny floors single points of a reflection are now and then many times as bright as
   their surroundings. The engine's own upscaler cuts them off, DLSS keeps them as stars. Each pixel is looked for in the picture before, by its movement; if the
@@ -1432,8 +1600,8 @@ What DLSS gets instead of the engine's picture, if the player asks for it with `
   row one passes as it is. So a light of a single pixel that comes on is dulled at first, and shows whole in every fifth picture until the average has caught
   up. The rule and its numbers are as they were measured in the port they come from: 70 to 90 % fewer such points on a shiny floor. Here nothing is measured yet.
   Not with Ray Reconstruction, whose pictures stay as they are, nor with movements of the output's size. Without the switch nothing is made. The textures (the
-  picture once more, and 8 bytes a pixel) go five seconds after the last picture. The card's times name it
-  `our own: points that flash in reflections, brought down`.
+  picture once more, and 8 bytes a pixel) go five seconds after the last picture. If the card has no room for them, the log says so, and DLSS gets the
+  engine's picture until the row is turned off and on. The card's times name it `our own: points that flash in reflections, brought down`.
 
 Ray Reconstruction wants `nvngx_dlssd.dll` beside `nvngx_dlss.dll`. Older fetches of `suspect-native.exe get-dlss` lack it; the driver may have models of its own instead. If the
 library has none and no folder has the file, the log and F1 say that it is missing. It needs the surfaces' colours, normals and roughness, how far mirrored light

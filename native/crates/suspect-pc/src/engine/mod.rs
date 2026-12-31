@@ -40,6 +40,8 @@ mod pool_full;
 pub mod rain;
 mod rain_range;
 mod ranges;
+pub(crate) mod ray_edge;
+mod ray_trees;
 mod record_guard;
 mod record_room;
 mod reflection_tiles;
@@ -175,6 +177,10 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
     kind_lookup::install(base);
     pool_full::install(base);
     addon_records::install(base);
+    // (Its code stays: the handler of exceptions goes past the stop.)
+    title_code::guard(title_code::GUARDS, "going on past the watchdog's stop over slow frames", "three in a row may end the game", || {
+        if suspect_loader::step_over_slow_frames(crate::title::BUILD, base) { Ok(()) } else { Err("+0x2279daa is not the code this was written for".into()) }
+    });
     script_rate::install(base);
     first_speed::install(base);
     cull_area::install(base);
@@ -182,6 +188,9 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
     phone_exposure::install(base);
     loading_art::install(base);
     corner_room::install(base);
+    // (And these two, until they have been seen: `SUSPECT_NATIVE_RAYS_TREES=2`, `SUSPECT_NATIVE_RAYS_HOLD=1`.)
+    ray_trees::install(base);
+    ray_edge::install(base);
     // (These two only if they are asked for: `SUSPECT_NATIVE_WEATHER_FIX=1`, `SUSPECT_NATIVE_RAIN_FIX=1` or the setting.)
     weather::install(base);
     rain::install(base, weather::installed());

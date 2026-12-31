@@ -115,9 +115,11 @@ instruction each that reads a number of ours. It has not been measured in the ga
 | `budget` | room for the back buffers of this output |
 | `rain_range` | the ground's fog jumped in the rain |
 | `corner_room` | with ray tracing's structures at Low, cars and people dropped out of reflections and traced shadows in a full street: what moves has Medium's room there (`SUSPECT_NATIVE_RT_ROOM=0`: the engine's own) |
+| `ray_trees` | trees in reflections and windows were made of blocks: they keep their meshes farther away in what rays see (only with `SUSPECT_NATIVE_RAYS_TREES` above 1) |
+| `ray_edge` | what stands still came and went in reflections where its size is at the edge of what rays see: what was there stays a little longer (only with `SUSPECT_NATIVE_RAYS_HOLD=1`) |
 | `first_person`, `view_angle`, `crowds`, `effects` | what the player's settings ask for |
 | `weather`, `rain` | only when asked for |
-| the guards from Suspect Classic: | `SUSPECT_NATIVE_GAME_GUARDS=0` leaves out all from `event_pool` to `addon_records` |
+| the guards from Suspect Classic: | `SUSPECT_NATIVE_GAME_GUARDS=0` leaves out all from `event_pool` to the stop over slow frames |
 | `event_pool` | many jobs at once empty the pools of 40 events and 16 locks, which ends the game: a take waits instead |
 | `vehicle_lod_distances` | after a long pause a vehicle's list of positions outgrew the array it is copied into: the latest 34 that differ stay |
 | `interior_bounds` | an interior without bounds is stepped over |
@@ -128,6 +130,7 @@ instruction each that reads a number of ours. It has not been measured in the ga
 | `kind_lookup` | a search for a type that finds nothing answers "no type" |
 | `pool_full` | a take from a full pool of elements answers nothing, which its callers check for, instead of stopping the game |
 | `addon_records` | a car made with Vehicle Workshop takes its own wheel and lamp records out and not those of the list of all of them |
+| `suspect-loader`'s `step_over_slow_frames` | the engine's watchdog stops the game (`+0x2279daa`) when three frames in a row were slow and it knows no reason: the game goes on behind the stop, and the log says how often. Its other checks end the game as before (`SUSPECT_NATIVE_SKIP_TITLE_ASSERTS=1`: not) |
 | `script_rate` | without a frame-rate limit the game's scripts hear 60 frames a second, not 1,000 (`SUSPECT_NATIVE_SCRIPT_RATE=0`: 1,000) |
 | `first_speed` | an object that had no place the frame before stands still for the ray-traced shadows (only with `SUSPECT_NATIVE_FIRST_SPEED=1`) |
 | `cull_area` | the far corners of the area of full detail in double precision (`SUSPECT_NATIVE_CULL_AREA=0`: as the game has them) |
@@ -307,6 +310,10 @@ never asked for.
 - **Streams**: the engine puts reads into one, hands them in, and asks now and then whether they are done. Handing in is one list appended to another.
 - **Threads**: a quarter of the processor's, 2 to 6. A read has one of three degrees of urgency; the more urgent pays less of what it costs
   (1 : 4 : 16), and whoever has paid least is next. So music does not wait for scenery, and scenery is never forgotten.
+  With `SUSPECT_NATIVE_READS_WAITED_FIRST` (on trial, off by itself; on slow drives not measured) the urgent reads a thread of the engine's stands still for have every
+  other turn, in their own order, and helpers come for them, and for no others, though few wait. Else they stand behind all urgent ones that were asked for before. The other turns
+  go as ever: which thread stands still nobody knows, and one that only loads is not to keep the road or the music from coming. The log's `files:` line says
+  how often and how long threads stood still so, with it or without; a long frame's own line has it too ("waiting for the game's files").
   As many helpers join in while four reads or more wait for each of those threads: most of a read's time goes by waiting for the drive, and on a
   processor with few threads all of ours did that while hundreds of reads waited.
   When more reads wait than there are threads, a thread also takes those that lie right behind its own in the file, up to 256 KB, and has all of them with

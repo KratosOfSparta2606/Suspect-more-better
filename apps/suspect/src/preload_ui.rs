@@ -184,13 +184,23 @@ fn asked([play, quit]: &[PathBuf; 2], has_play: bool) -> u8 {
     }
 }
 
-/// In the window's place: returns once the work ended or a file made the choice.
+/// Another start wants what this one, which has no window, works at.
+static LEAVES: AtomicBool = AtomicBool::new(false);
+
+/// The work shown ends as by quit, and so does any that this process would show after it.
+pub(crate) fn leave() {
+    LEAVES.store(true, Ordering::Relaxed);
+}
+
+/// In the window's place: returns once the work ended, a file made the choice, or this process is to [`leave`].
 fn wait_for(signs: &[PathBuf; 2], has_play: bool) {
     while !ENDED.load(Ordering::Relaxed) {
-        let choice = asked(signs, has_play);
+        let leaves = LEAVES.load(Ordering::Relaxed);
+        let choice = if leaves { 2 } else { asked(signs, has_play) };
         if choice != 0 {
             CHOICE.store(choice, Ordering::Relaxed);
-            let _ = writeln!(std::io::stdout(), "preload        the launcher asked: {}", if choice == 1 { "play now" } else { "quit" });
+            let who = if leaves { "another start" } else { "the launcher" };
+            let _ = writeln!(std::io::stdout(), "preload        {who} asked: {}", if choice == 1 { "play now" } else { "quit" });
             return;
         }
         std::thread::sleep(Duration::from_millis(200));

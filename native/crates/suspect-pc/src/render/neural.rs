@@ -70,9 +70,10 @@ pub(crate) fn ask_part(part: f32) {
 /// The model has worked since it was switched on.
 static WORKED: AtomicBool = AtomicBool::new(false);
 
-/// The card's device is gone. If the model had a part in this session, the next start is without it, unless the report names something else.
+/// The card's device is gone. If the model had a part in this session, the next start is without it, unless the report names something else or says
+/// that the card was not at the model.
 pub(super) fn lost() {
-    if ASKED.load(Relaxed) && WORKED.load(Relaxed) && !super::crash::blamed() {
+    if ASKED.load(Relaxed) && WORKED.load(Relaxed) && !super::crash::blamed() && !super::crash::is_elsewhere() {
         crate::settings::off_after_loss(&["neural_rendering"]);
     }
 }

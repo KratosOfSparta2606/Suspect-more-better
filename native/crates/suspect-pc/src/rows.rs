@@ -40,11 +40,7 @@ const fn nothing(key: &'static str, why: &'static str) -> Row {
 pub static ROWS: &[Row] = &[
     now("card_budget", "SUSPECT_NATIVE_CARD_BUDGET_MB", &["", "4096", "5120", "6144", "7168", "8192", "9216", "10240", "11264", "12288", "14336", "16384", "18432", "20480", "22528"]),
     now("rrb", "SUSPECT_NATIVE_RRB", &["0", "1"]),
-    Row {
-        key: "host_cache",
-        var: None,
-        does: Does::Now(crate::render::host_cache::CHOICES),
-    },
+    now("host_cache", "SUSPECT_NATIVE_HOST_CACHE", crate::render::host_cache::CHOICES),
     now("ram_trim", "SUSPECT_NATIVE_RAM_TRIM", &["driver-cache", "soft", "whole", "off"]),
     now("pipeline_release", "SUSPECT_NATIVE_PIPELINE_RELEASE", &["1", "0"]),
     now("audio_heap_lock", "SUSPECT_NATIVE_AUDIO_HEAP_LOCK", &["0", "1"]),
@@ -56,6 +52,7 @@ pub static ROWS: &[Row] = &[
     now("fog_filter", "SUSPECT_NATIVE_FOG_FILTER", &["0", "1"]),
     now("water_filter", "SUSPECT_NATIVE_WATER_FILTER", &["0", "1"]),
     now("fine_hair", "SUSPECT_NATIVE_PC_RENDER_HAIR", &["1", "0"]),
+    now("calm_reflections", "SUSPECT_NATIVE_CALM_REFLECTIONS", &["0", "1"]),
     always("rebar", "The game writes straight into the card's memory. The renderer needs that and has no other way."),
     always("wc_no_back", "Only the few pictures the game itself reads are copied back."),
     always("inplace_view", "The card reads the game's memory where it is; nothing is copied for it first."),
@@ -77,7 +74,7 @@ pub static ROWS: &[Row] = &[
 ];
 
 /// Which of its values each row has.
-static AT: [AtomicUsize; 32] = [const { AtomicUsize::new(0) }; 32];
+static AT: [AtomicUsize; 40] = [const { AtomicUsize::new(0) }; 40];
 const _: () = assert!(ROWS.len() <= AT.len());
 /// Whether the start's advice is wanted, and what limits the frames is shown.
 static ADVICE: AtomicBool = AtomicBool::new(true);
@@ -139,6 +136,7 @@ pub fn set(key: &str, value: &str) -> bool {
         "fog_filter" => render::smooth::ask_fog(on),
         "water_filter" => render::smooth::ask_water(on),
         "fine_hair" => render::hair::ask(on),
+        "calm_reflections" => render::calm::ask(on),
         "audio_heap_lock" => suspect_sound::stays(on),
         "skip_title_asserts" => {
             let Some(&(base, bytes)) = TITLE.get() else { return false };

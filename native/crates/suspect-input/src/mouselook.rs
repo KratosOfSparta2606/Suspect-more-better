@@ -26,6 +26,7 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use suspect_loader::callhook::{self, Regs};
+use truekeys_controls::regain::Regain;
 
 const PREFERRED: usize = 0x1_4000_0000;
 const LOOK_PULL: usize = 0x00e4_e3d0;
@@ -202,8 +203,8 @@ fn smoothed(pending: &mut [f32; 2], came: [i32; 2], elapsed: u64, over_ms: f32) 
 static RAW_WINDOW: AtomicUsize = AtomicUsize::new(0);
 /// True while the dedicated `HWND_MESSAGE` raw-input thread has registered mouse
 /// `WM_INPUT` (`RIDEV_INPUTSINK`), decoupling mouse sampling from the title's
-/// once-per-frame `PeekMessageA` pump. Cleared for good if another component
-/// takes the mouse's raw input from it (see [`raw_mouse_still_ours`]).
+/// once-per-frame `PeekMessageA` pump. It stays so while another component has
+/// the mouse's raw input, which the thread takes back ([`take_back`]).
 static RAW_THREAD_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// The raw-input thread's timer (on its own window) and period for checking it
 /// still owns the mouse's raw input.
@@ -654,10 +655,7 @@ pub fn set_captured(hwnd: *mut std::ffi::c_void, on: bool) {
 }
 
 fn raw_thread_enabled() -> bool {
-    !matches!(
-        std::env::var("SUSPECT_NATIVE_MOUSE_RAW_THREAD").ok().as_deref().map(str::trim),
-        Some("0" | "off" | "OFF" | "false" | "FALSE" | "no" | "NO")
-    )
+    truekeys_controls::regain::wanted(std::env::var("SUSPECT_NATIVE_MOUSE_RAW_THREAD").ok().as_deref())
 }
 
 unsafe extern "system" fn raw_wndproc(
@@ -679,8 +677,8 @@ unsafe extern "system" fn raw_wndproc(
 /// instead of being batched behind the title's once-per-frame `PeekMessageA`
 /// pump (which caused periodic zero-delta stalls and double-delta camera jumps
 /// at locked frame rates). About once a second it checks the mouse is still
-/// registered to its window, and hands back to the game window path and exits
-/// if another component registered it later.
+/// registered to its window, and takes it back if another component registered
+/// it later ([`take_back`]).
 fn start_raw_input_thread() {
     static STARTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     if !raw_thread_enabled() {
@@ -696,9 +694,6 @@ fn start_raw_input_thread() {
                 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
                 use windows_sys::Win32::System::Threading::{
                     GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
-                };
-                use windows_sys::Win32::UI::Input::{
-                    RAWINPUTDEVICE, RIDEV_INPUTSINK, RegisterRawInputDevices,
                 };
                 use windows_sys::Win32::UI::WindowsAndMessaging::{
                     CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW, HWND_MESSAGE,
@@ -763,15 +758,7 @@ fn start_raw_input_thread() {
                     let _ = tx.send(Err(format!("SetTimer failed: {err}")));
                     return;
                 }
-                let rid = RAWINPUTDEVICE {
-                    usUsagePage: 0x01,
-                    usUsage: 0x02,
-                    dwFlags: RIDEV_INPUTSINK,
-                    hwndTarget: hwnd,
-                };
-                // SAFETY: registers mouse raw input for this thread's message-only window.
-                if unsafe { RegisterRawInputDevices(&rid, 1, size_of::<RAWINPUTDEVICE>() as u32) } == 0 {
-                    let err = std::io::Error::last_os_error();
+                if let Err(err) = register_sink(hwnd) {
                     // SAFETY: this thread owns the timer and window.
                     unsafe {
                         KillTimer(hwnd, RAW_OWNER_TIMER);
@@ -782,13 +769,12 @@ fn start_raw_input_thread() {
                 }
                 RAW_THREAD_ACTIVE.store(true, Ordering::Release);
                 let _ = tx.send(Ok(()));
+                let mut regain = Regain::NEW;
                 let mut msg: MSG = unsafe { std::mem::zeroed() };
                 // SAFETY: blocking message loop dedicated solely to our hidden raw-input window.
                 while unsafe { GetMessageW(&mut msg, hwnd, 0, 0) } > 0 {
                     if msg.message == WM_TIMER && msg.wParam == RAW_OWNER_TIMER {
-                        if !raw_mouse_still_ours(hwnd) {
-                            break;
-                        }
+                        take_back(hwnd, &mut regain);
                         continue;
                     }
                     unsafe { DispatchMessageW(&msg) };
@@ -798,8 +784,8 @@ fn start_raw_input_thread() {
                 RAW_WINDOW.store(0, Ordering::Relaxed);
                 RAW_THREAD_ACTIVE.store(false, Ordering::Release);
                 // SAFETY: our own timer and window, on the thread that made them. Here
-                // another component took the mouse (or GetMessageW failed); either way
-                // `window_message` now registers it on the game window as needed.
+                // GetMessageW failed: `window_message` now registers the mouse on the
+                // game window as needed.
                 unsafe {
                     KillTimer(hwnd, RAW_OWNER_TIMER);
                     DestroyWindow(hwnd);
@@ -883,44 +869,55 @@ fn window_class(hwnd: usize) -> String {
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
 
-/// Windows keeps one raw mouse target per process. Only stop the thread
-/// after a successful query confirms the registration changed. The game
-/// window can then take over without a registration fight on every timer.
-fn raw_mouse_still_ours(ours: *mut std::ffi::c_void) -> bool {
-    let Some(devices) = registered_raw_devices() else { return true };
-    match mouse_owner(&devices, ours) {
-        MouseOwner::Ours => return true,
-        MouseOwner::Other(0) => tracing::warn!(
-            "mouse aiming: another component took the raw mouse input (registered without a target window); \
-             the dedicated raw-input thread stops, falling back to game window pump"
-        ),
-        MouseOwner::Other(hwnd) => tracing::warn!(
-            target_window = format_args!("{hwnd:#x}"),
-            class = %window_class(hwnd),
-            "mouse aiming: another component took the raw mouse input; the dedicated raw-input thread stops, falling back to game window pump"
-        ),
-        MouseOwner::Unregistered => tracing::warn!(
-            "mouse aiming: the raw mouse input was unregistered by another component; \
-             the dedicated raw-input thread stops, falling back to game window pump"
-        ),
+/// Registers the mouse for the raw-input thread's window, whichever window has the focus.
+fn register_sink(hwnd: *mut std::ffi::c_void) -> std::io::Result<()> {
+    use windows_sys::Win32::UI::Input::{RAWINPUTDEVICE, RIDEV_INPUTSINK, RegisterRawInputDevices};
+    let rid = RAWINPUTDEVICE { usUsagePage: 0x01, usUsage: 0x02, dwFlags: RIDEV_INPUTSINK, hwndTarget: hwnd };
+    // SAFETY: one device entry for a message-only window of the calling thread.
+    if unsafe { RegisterRawInputDevices(&rid, 1, size_of::<RAWINPUTDEVICE>() as u32) } == 0 {
+        return Err(std::io::Error::last_os_error());
     }
-    false
+    Ok(())
+}
+
+/// Windows keeps one raw mouse target per process, and an overlay that opens
+/// can take it for good. Take it back while the look has the mouse; a query
+/// that fails changes nothing.
+fn take_back(ours: *mut std::ffi::c_void, regain: &mut Regain) {
+    let Some(devices) = registered_raw_devices() else { return };
+    let owner = mouse_owner(&devices, ours);
+    if !regain.due(captured(), owner == MouseOwner::Ours, now_us() / 1_000) {
+        return;
+    }
+    let taken = register_sink(ours);
+    if regain.disputed() {
+        return;
+    }
+    let class = match owner {
+        MouseOwner::Other(hwnd) if hwnd != 0 => window_class(hwnd),
+        _ => String::new(),
+    };
+    match taken {
+        Ok(()) => tracing::info!(?owner, %class, "mouse aiming: another component had the raw mouse input: taken back"),
+        Err(error) => tracing::warn!(?owner, %class, %error, "mouse aiming: another component has the raw mouse input, and it was not taken back"),
+    }
 }
 
 /// A window message for the look: when the dedicated raw-input thread is not
-/// active, raw input is registered on the game window and `WM_INPUT` counts are
-/// gathered while captured. Every message goes on to the window.
+/// active, raw input is registered on the game window. `WM_INPUT` counts are
+/// gathered while captured, also those another component sent here while the
+/// thread is without the mouse. Every message goes on to the window.
 pub fn window_message(hwnd: *mut std::ffi::c_void, message: u32, lparam: isize) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{WM_INPUT, WM_SETFOCUS};
-    if !installed() || hwnd.is_null() || RAW_THREAD_ACTIVE.load(Ordering::Acquire) {
+    if !installed() || hwnd.is_null() {
         return;
     }
     // The window with the focus (the title's or the one shown in), on its
     // own thread; again only when the focus moves to another of ours, or
     // comes back and somebody else has the mouse by then.
     // SAFETY: a plain query.
-    let foreground = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
-    if foreground == hwnd {
+    let foreground = || unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    if !RAW_THREAD_ACTIVE.load(Ordering::Acquire) && foreground() == hwnd {
         if RAW_WINDOW.swap(hwnd as usize, Ordering::Relaxed) != hwnd as usize {
             register_raw(hwnd);
         } else if message == WM_SETFOCUS {
@@ -2197,11 +2194,11 @@ mod tests {
         }
     }
 
-    /// End to end: the real `hustler-raw-mouse` thread notices a later
-    /// registration of the mouse and clears `RAW_THREAD_ACTIVE` so the game
-    /// window path can take over.
+    /// End to end: the real raw-input thread leaves the mouse to another
+    /// component while the look does not have it, and takes it back every
+    /// time once it does.
     #[test]
-    fn raw_thread_hands_over_when_another_component_takes_the_mouse() {
+    fn raw_thread_takes_the_mouse_back_from_another_component() {
         use std::sync::atomic::Ordering;
         use windows_sys::Win32::UI::Input::{RIDEV_INPUTSINK, RIDEV_REMOVE};
         use windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow;
@@ -2213,15 +2210,20 @@ mod tests {
         assert!(super::RAW_THREAD_ACTIVE.load(Ordering::Acquire), "raw-input thread did not start");
         let theirs = message_window();
         assert!(register_mouse(theirs, RIDEV_INPUTSINK));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while super::RAW_THREAD_ACTIVE.load(Ordering::Acquire) {
-            assert!(std::time::Instant::now() < deadline, "raw-input thread kept RAW_THREAD_ACTIVE");
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        // It did not take the mouse back.
         std::thread::sleep(std::time::Duration::from_millis(1500));
         assert_eq!(mouse_owner(&registered_raw_devices().unwrap(), theirs), MouseOwner::Ours);
-        assert!(!super::RAW_THREAD_ACTIVE.load(Ordering::Acquire));
+        for time in 0..2 {
+            assert!(register_mouse(theirs, RIDEV_INPUTSINK));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while mouse_owner(&registered_raw_devices().unwrap(), theirs) == MouseOwner::Ours {
+                // (Each time: other tests let the mouse go.)
+                super::CAPTURED.store(true, Ordering::Relaxed);
+                assert!(std::time::Instant::now() < deadline, "not taken back, time {time}");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+        super::CAPTURED.store(false, Ordering::Relaxed);
+        assert!(super::RAW_THREAD_ACTIVE.load(Ordering::Acquire));
         assert!(register_mouse(std::ptr::null_mut(), RIDEV_REMOVE));
         // SAFETY: the window made above, on this thread.
         unsafe { DestroyWindow(theirs) };

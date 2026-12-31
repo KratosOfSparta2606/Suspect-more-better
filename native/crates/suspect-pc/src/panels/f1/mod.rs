@@ -271,8 +271,12 @@ fn ours_status(target: Target) -> String {
                 Some(name) => format!("{} {state}", i18n::format("look.fg_state.classics", &[&name, &crate::render::generate::whose()])),
                 None => state,
             };
-            match crate::render::frames::few_real_now() {
-                Some([hertz, times, few]) => format!("{state} · {}", i18n::format("look.fg_state.few_real", &[&hertz, &times, &few])),
+            let (key, real) = match crate::render::frames::vsync_holds_now() {
+                Some(real) => ("look.fg_state.vsync", Some(real)),
+                None => ("look.fg_state.few_real", crate::render::frames::few_real_now()),
+            };
+            match real {
+                Some([hertz, times, real]) => format!("{state} · {}", i18n::format(key, &[&hertz, &times, &real])),
                 None => state,
             }
         }

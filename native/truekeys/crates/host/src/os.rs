@@ -10,6 +10,7 @@ pub const GWLP_WNDPROC: i32 = -4;
 pub const WM_ACTIVATE: u32 = 0x0006;
 pub const WM_SETFOCUS: u32 = 0x0007;
 pub const WM_KILLFOCUS: u32 = 0x0008;
+pub const WM_TIMER: u32 = 0x0113;
 pub const WM_MOUSEWHEEL: u32 = 0x020A;
 pub const WM_APP: u32 = 0x8000;
 pub const HWND_MESSAGE: Hwnd = (-3isize) as Hwnd;
@@ -66,6 +67,8 @@ static DEF_WINDOW_PROC_W: Lazy = Lazy::new("user32.dll", "DefWindowProcW");
 static REGISTER_CLASS_EX_W: Lazy = Lazy::new("user32.dll", "RegisterClassExW");
 static CREATE_WINDOW_EX_W: Lazy = Lazy::new("user32.dll", "CreateWindowExW");
 static REGISTER_RAW_INPUT_DEVICES: Lazy = Lazy::new("user32.dll", "RegisterRawInputDevices");
+static GET_REGISTERED_RAW_INPUT_DEVICES: Lazy = Lazy::new("user32.dll", "GetRegisteredRawInputDevices");
+static SET_TIMER: Lazy = Lazy::new("user32.dll", "SetTimer");
 static GET_MESSAGE_W: Lazy = Lazy::new("user32.dll", "GetMessageW");
 static GET_RAW_INPUT_DEVICE_LIST: Lazy = Lazy::new("user32.dll", "GetRawInputDeviceList");
 static GET_RAW_INPUT_DEVICE_INFO_W: Lazy = Lazy::new("user32.dll", "GetRawInputDeviceInfoW");
@@ -616,6 +619,40 @@ pub fn register_raw_mouse_input(hwnd: Hwnd, flags: u32) -> bool {
             core::mem::size_of::<RawInputDevice>() as u32,
         ) != 0
     }
+}
+
+/// The window the process's raw mouse input goes to (0: the one with the focus, or nobody asked for it). `None`: Windows did not say.
+pub fn raw_mouse_target() -> Option<usize> {
+    let f = GET_REGISTERED_RAW_INPUT_DEVICES.get();
+    if f == 0 {
+        return None;
+    }
+    let mut list: [RawInputDevice; 16] =
+        core::array::from_fn(|_| RawInputDevice { us_usage_page: 0, us_usage: 0, dw_flags: 0, hwnd_target: core::ptr::null_mut() });
+    let mut count = list.len() as u32;
+    // SAFETY: GetRegisteredRawInputDevices's documented signature; `list` has room for `count` entries.
+    let got = unsafe {
+        core::mem::transmute::<usize, extern "system" fn(*mut RawInputDevice, *mut u32, u32) -> u32>(f)(
+            list.as_mut_ptr(),
+            &mut count,
+            core::mem::size_of::<RawInputDevice>() as u32,
+        )
+    };
+    if got == u32::MAX {
+        return None;
+    }
+    let mouse = list.iter().take(got as usize).find(|d| d.us_usage_page == 0x01 && d.us_usage == 0x02);
+    Some(mouse.map_or(0, |d| d.hwnd_target as usize))
+}
+
+/// `SetTimer(hwnd, id, every_ms, NULL)`: `WM_TIMER` to `hwnd`, which is the calling thread's.
+pub fn set_timer(hwnd: Hwnd, id: usize, every_ms: u32) -> bool {
+    let f = SET_TIMER.get();
+    if f == 0 || hwnd.is_null() {
+        return false;
+    }
+    // SAFETY: SetTimer's documented signature.
+    unsafe { core::mem::transmute::<usize, extern "system" fn(Hwnd, usize, u32, usize) -> usize>(f)(hwnd, id, every_ms, 0) != 0 }
 }
 
 /// `GetMessageW(msg, hwnd, 0, 0)`.

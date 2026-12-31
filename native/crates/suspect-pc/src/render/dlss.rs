@@ -492,13 +492,19 @@ const OURS: u32 = u32::MAX;
 static MODEL: AtomicU32 = AtomicU32::new(OURS);
 
 /// The model where the player chose none, for one of the library's qualities. An RTX 20 or 30 cannot count in FP8, which M is made of, so K
-/// has the qualities there that NVIDIA means it for.
+/// has the qualities there that NVIDIA means it for. An RTX 40 can, but with M it is busy for about twice as long: others' figures, not ours, are 2.30 ms
+/// and 1.21 with K (an RTX 4070 in quality at 2560x1440). An RTX 50 stays with M until a player of ours has seen both on one.
 fn ours(quality: i32, card: Arch) -> u32 {
     match quality {
         5 => PRESET_K,
-        1 | 2 if card == Arch::AmpereTuring => PRESET_K,
+        1 | 2 if matches!(card, Arch::AmpereTuring | Arch::Ada) => PRESET_K,
         _ => PRESET_M,
     }
+}
+
+/// The model asked for with one of the library's qualities: the player's, if he chose one ([`OURS`]: he did not).
+fn asked(chosen: u32, quality: i32, card: Arch) -> u32 {
+    if chosen == OURS { ours(quality, card) } else { chosen }
 }
 
 /// The model the player wants, by the library's number.
@@ -558,7 +564,7 @@ fn feature(ngx: &Ngx, flags: u32, list: *mut c_void, render: [u32; 2], output: [
             (c"DLSS.Hint.Render.Preset.Performance", 0),
             (c"DLSS.Hint.Render.Preset.UltraPerformance", 3),
         ] {
-            map.u32(name, if model == OURS { ours(quality, arch()) } else { model });
+            map.u32(name, asked(model, quality, arch()));
         }
     }
     let mut handle = std::ptr::null_mut();
@@ -921,11 +927,26 @@ mod tests {
     }
 
     #[test]
-    fn an_rtx_20_or_30_gets_the_lighter_model_where_it_is_meant_for_it() {
-        let of = |card| [1.0, 0.667, 0.58, 0.5, 0.333].map(|part| ours(quality(part), card));
-        assert_eq!(of(Arch::AmpereTuring), [PRESET_K, PRESET_K, PRESET_K, PRESET_M, PRESET_M]);
-        for card in [Arch::Ada, Arch::Blackwell, Arch::Other] {
-            assert_eq!(of(card), [PRESET_K, PRESET_M, PRESET_M, PRESET_M, PRESET_M]);
+    fn an_rtx_20_30_or_40_gets_the_lighter_model_where_it_is_meant_for_it() {
+        let of = |chosen, card| [1.0, 0.667, 0.58, 0.5, 0.333].map(|part| asked(chosen, quality(part), card));
+        for card in [Arch::AmpereTuring, Arch::Ada] {
+            assert_eq!(of(OURS, card), [PRESET_K, PRESET_K, PRESET_K, PRESET_M, PRESET_M]);
+        }
+        for card in [Arch::Blackwell, Arch::Other] {
+            assert_eq!(of(OURS, card), [PRESET_K, PRESET_M, PRESET_M, PRESET_M, PRESET_M]);
+        }
+        // What the player chose counts everywhere: a model, and the library's own choice (0).
+        for card in [Arch::AmpereTuring, Arch::Ada, Arch::Blackwell, Arch::Other] {
+            assert_eq!([PRESET_M, PRESET_K, 0].map(|chosen| of(chosen, card)), [[PRESET_M; 5], [PRESET_K; 5], [0; 5]]);
+        }
+    }
+
+    /// What is drawn is not quite the part that was chosen ([`super::super::upscaler::drawn`]); the library is told the same quality all the same.
+    #[test]
+    fn whole_tiles_are_of_the_quality_that_was_chosen() {
+        for width in [1280, 1600, 1664, 1920, 2560, 3440, 3840, 5120] {
+            let of = |part: f32| quality(super::super::upscaler::drawn(width, part) as f32 / width as f32);
+            assert_eq!([1.0, 0.77, 2.0 / 3.0, 0.58, 0.5, 1.0 / 3.0].map(of), [5, 2, 2, 1, 0, 3], "{width}");
         }
     }
 

@@ -15,6 +15,7 @@
 //!
 //! Files the game itself lacks are named before all that, and the player decides ([`files`]).
 //! None of that can be put there while an earlier game has not ended; where that would leave out a new version, the player is asked to end it ([`still`]).
+//! `run <game> --prepare` does all of it and ends without the game, for a launcher that has it done ahead of play ([`without_play`]).
 //! Where any of this cannot be, the game does not start, and the player is told why.
 
 mod card;
@@ -64,9 +65,9 @@ const MAKING: Look = Look {
 static MAKING_KNOWN: Look = MAKING;
 /// The same where no list of pipelines is there yet.
 static MAKING_FIRST: Look = Look { about: "native.make.first", ..MAKING };
-/// Starts the game's Windows program. `console`: which one the command line says it is, before the menu's choice. `log`: this start's; the program's own
-/// lies beside it.
-pub(crate) fn start(game: &Path, console: Option<crate::Console>, log: Option<&Path>) -> Result<()> {
+/// Starts the game's Windows program, or with `prepare` only makes what that takes. `console`: which one the command line says it is, before the menu's
+/// choice. `log`: this start's; the program's own lies beside it.
+pub(crate) fn start(game: &Path, console: Option<crate::Console>, prepare: bool, log: Option<&Path>) -> Result<()> {
     // (Mods' loaders beside this program are for the game, whose program loads them itself.)
     card::windows_own_libraries_for_the_start();
     let beside = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_owned())).context("this program's folder")?;
@@ -79,8 +80,6 @@ pub(crate) fn start(game: &Path, console: Option<crate::Console>, log: Option<&P
     }
     // (It runs in that folder, where the way to the game from here leads elsewhere.)
     let game = &std::path::absolute(game).unwrap_or_else(|_| game.to_owned());
-    // (What goes on behind the last game would take the card and the processor from this one.)
-    prepare::stop_later(&folder);
     let settings = crate::title::settings_file(game);
     let kept = |key: &str| settings.as_deref().and_then(|s| suspect_hle::settings::menu_value(s, key));
     // (What is shown before the game is there speaks the menu's language too.)
@@ -95,12 +94,14 @@ pub(crate) fn start(game: &Path, console: Option<crate::Console>, log: Option<&P
     let (threads, whence) = workers(asked, settings.as_deref());
     println!("native         workers before play: {threads} asked for by {whence}, {} threads", threads.threads());
     let cvv = cvv(std::env::var("SUSPECT_NATIVE_CVV").ok().as_deref(), settings.as_deref().and_then(|s| suspect_hle::settings::layer_value(s, "nvapi_cvv")).as_deref());
-    match native(game, console, &beside, &folder, log, threads, cvv) {
+    match native(game, console, prepare, &beside, &folder, log, threads, cvv) {
         // (Two games would write over each other's saves.)
-        Err(why) if runs(&folder.join(PROGRAM)) => {
+        Err(why) if !prepare && runs(&folder.join(PROGRAM)) => {
             println!("native         the game is running already ({why:#})");
             Ok(())
         }
+        // (In the one line the launcher takes a reason from, whichever part of the work it came from.)
+        came if prepare => came.inspect_err(|why| println!("{}{why:#}", preload_ui::FAILED)),
         came => came,
     }
 }
@@ -128,7 +129,12 @@ pub(crate) fn is_on(asked: Option<&str>, kept: Option<&str>) -> bool {
     chosen(asked).or_else(|| chosen(kept)).unwrap_or(false)
 }
 
-fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &Path, log: Option<&Path>, threads: Workers, cvv: bool) -> Result<()> {
+#[allow(clippy::too_many_arguments)]
+fn native(game: &Path, console: Option<crate::Console>, prepare: bool, beside: &Path, folder: &Path, log: Option<&Path>, threads: Workers, cvv: bool) -> Result<()> {
+    // (What goes on behind the last game would take the card and the processor from this one.)
+    let stopped = prepare::stop_later(folder);
+    // (Two at once would write over each other's files, and a launcher that was closed leaves one behind.)
+    let lock = prepare.then(|| prepare::alone_at_it(folder, preload_ui::leave)).transpose()?;
     let program = folder.join(PROGRAM);
     let bytes = std::fs::read(game).with_context(|| format!("reading {}", game.display()))?;
     let build = blake3::hash(&bytes).to_hex();
@@ -144,6 +150,8 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
     // (Where a start ends without a word, the log says how far it came.)
     println!("native         the game's file is the right one; the card is asked");
     let card = card::ask(cvv)?;
+    // (With the word of its programs: a player's log says which pack they had.)
+    println!("native         {card}");
     if let Some(why) = card::without_resizable_bar(&card, cvv) {
         println!("native         no Resizable BAR ({why}): what the processor writes goes to the card by copies, which is slower");
     }
@@ -152,19 +160,46 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
     let config = suspect_core::Config::load()?;
     let named = |what: &str| log.map(|log| log.with_file_name(format!("{}-{what}.log", log.file_stem().unwrap_or_default().to_string_lossy())));
     let job = prepare::Job { program: program.clone(), threads, log: named("native-pipelines"), card, cache: config.cache_dir.clone() };
+    let around = |run: &mut Command| -> Result<()> {
+        run.current_dir(folder)
+            .env("SUSPECT_NATIVE_GAME_DIR", game.parent().context("the game's folder")?)
+            .envs(folders([&config.data_dir, &config.cache_dir], suspect_core::folders::outside));
+        // (It may start itself again with raw reflections turned on, and has them made by us then.)
+        if let Some(by) = std::env::current_exe().ok().and_then(|own| raw_by(&own, game, &made_for)) {
+            run.env(RAW_BY, by);
+        }
+        let models = beside.join("dlss");
+        if std::env::var_os("SUSPECT_NATIVE_DLSS_PATH").is_none() && models.is_dir() {
+            run.env("SUSPECT_NATIVE_DLSS_PATH", models);
+        }
+        if let Some(console) = console {
+            run.env("SUSPECT_NATIVE_CONSOLE", console.name());
+        }
+        Ok(())
+    };
     // (Closed a moment ago, it is still there for a little. All that is done before play would be left out.)
-    let renew = gone(&program, CLOSING)
+    let closed = gone(&program, CLOSING);
+    if prepare && !closed {
+        if stopped {
+            // (That waited for this game to be closed, and is to do so again.)
+            drop(lock);
+            behind(&job, &around)?;
+        }
+        bail!("the game is running, and what is made now would not be kept: close it first");
+    }
+    let renew = closed
         || match still::ask(&program, parts::outdated(folder, parts::PARTS)) {
             still::Then::Renew => true,
             still::Then::Old => false,
             still::Then::Nothing => return Ok(()),
         };
     if renew {
-        // (Before the long work, so that nobody has to wait for the question; so is the next.)
-        if !files::go_on(game, folder) {
+        // (Before the long work, so that nobody has to wait for the question; so is the next. Without a game to come nothing is asked: the start does.)
+        if !prepare && !files::go_on(game, folder) {
             return Ok(());
         }
-        if let Some(data) = crate::title::settings_file(game).as_deref().and_then(Path::parent)
+        if !prepare
+            && let Some(data) = crate::title::settings_file(game).as_deref().and_then(Path::parent)
             && !crate::profile_pick::before_play(data)
         {
             return Ok(());
@@ -181,7 +216,9 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
             println!("native         Windows lacks {}: the game's own go beside its program", put.join(", "));
         }
         // NVIDIA's and AMD's files this start would use and lacks: asked for before the long work.
-        crate::sdk_offer::at_start(game);
+        if !prepare {
+            crate::sdk_offer::at_start(game);
+        }
         // (The player may keep Darner's pipelines elsewhere than in the cache.)
         let mut from = crate::pipeline_list::lists_in(&config.cache_dir.join("pipelines"));
         from.extend(crate::left_over::list_of(game).filter(|suspects| !from.contains(suspects)));
@@ -211,39 +248,34 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
         }
     }
     // (A game that runs already has read its settings, and may write them.)
-    if !runs(&program)
+    if !prepare
+        && !runs(&program)
         && let Some(settings) = crate::title::settings_file(game)
     {
         crate::title::fit_to_monitor(&settings, console);
     }
-    let around = |run: &mut Command| -> Result<()> {
-        run.current_dir(folder)
-            .env("SUSPECT_NATIVE_GAME_DIR", game.parent().context("the game's folder")?)
-            .envs(folders([&config.data_dir, &config.cache_dir], suspect_core::folders::outside));
-        // (It may start itself again with raw reflections turned on, and has them made by us then.)
-        if let Some(by) = std::env::current_exe().ok().and_then(|own| raw_by(&own, game, &made_for)) {
-            run.env(RAW_BY, by);
-        }
-        let models = beside.join("dlss");
-        if std::env::var_os("SUSPECT_NATIVE_DLSS_PATH").is_none() && models.is_dir() {
-            run.env("SUSPECT_NATIVE_DLSS_PATH", models);
-        }
-        if let Some(console) = console {
-            run.env("SUSPECT_NATIVE_CONSOLE", console.name());
-        }
-        Ok(())
-    };
+    if prepare {
+        return without_play(game, folder, &made_for, &job, &around);
+    }
     // What is not compiled before play: whether it is made behind the game.
     let (mut later, mut skipped) = (None, String::new());
+    // (What a first session has the game create that no list has yet is made as soon as it is closed.)
+    let (first, new) = (!job.has_list(), job.is_new());
+    if new && !first {
+        println!("native         the list of the game's pipelines is from elsewhere: what this first session has besides is made when the game is closed");
+    }
     // (Twice where the first time finds that the programs came to harm on the disk: they are made again in between.)
     for again in [true, false] {
-        if runs(&program) || job.is_done() {
+        if runs(&program) {
+            break;
+        }
+        if job.is_done() {
+            later = new.then_some(true);
             break;
         }
         skipped.clear();
-        // (Before a first session only what needs no list is made.)
-        let first = !job.has_list();
-        later = Some(first);
+        later = Some(new);
+        // (Then only what needs no list is made.)
         if first {
             println!("native         no list of the game's pipelines yet: those of compute are made before play, the rest when the game is closed; this first session may stutter");
         }
@@ -254,7 +286,7 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
             let mut other = job.command("native-prepare")?;
             around(&mut other)?;
             match preload_ui::show(other, &PREPARING) {
-                Outcome::Finished(Ok(ended)) if ended.success() => later = first.then_some(true),
+                Outcome::Finished(Ok(ended)) if ended.success() => later = new.then_some(true),
                 Outcome::Finished(ended) => {
                     let why = preload_ui::why().unwrap_or_else(|| ended.map_or_else(|e| e.to_string(), |ended| ended.to_string()));
                     println!("native         not every pipeline was made before play: {why}");
@@ -280,7 +312,7 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
     around(&mut run)?;
     if later.is_some() && std::env::var_os("SUSPECT_NATIVE_PC_RENDER_PREPARE").is_none() {
         // (It would open the same window once more. The game's log says why, and a start the menu asks for to have them made does not heed it.)
-        let why = if skipped.is_empty() { "what needs no list was made" } else { &skipped };
+        let why = if skipped.is_empty() { "what is known before a first session was made" } else { &skipped };
         run.env("SUSPECT_NATIVE_PC_RENDER_PREPARE", format!("later: {}", why.replace('\0', " ")));
     }
     let its = named("native");
@@ -289,20 +321,60 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
     }
     // (Not our pipes: they end with this process.)
     run.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    // (Whoever started us may have told Windows to keep quiet about crashes, and the game would inherit that: with this one Windows writes down what ended
+    // it, and in which file, where the game itself has no time left to.)
+    const CREATE_DEFAULT_ERROR_MODE: u32 = 0x0400_0000;
+    std::os::windows::process::CommandExt::creation_flags(&mut run, CREATE_DEFAULT_ERROR_MODE);
     // (What an earlier one left there is not this one's.)
     let _ = std::fs::remove_file(folder.join(LOG_BESIDE));
     let running = run.spawn().with_context(|| format!("starting {}", program.display()))?;
     println!("native         {}", program.display());
     watch(running, its.as_deref(), folder)?;
     if later == Some(true) {
-        let mut other = job.command("native-later")?;
-        around(&mut other)?;
-        match prepare::alone(&mut other).spawn() {
-            Ok(_) => println!("native         pipelines go on being made after the game is closed"),
-            Err(e) => println!("native         the pipelines are left to the next start: {e}"),
-        }
+        behind(&job, &around)?;
     }
     Ok(())
+}
+
+/// Has what is missing made once the game is closed.
+fn behind(job: &prepare::Job, around: &dyn Fn(&mut Command) -> Result<()>) -> Result<()> {
+    let mut other = job.command("native-later")?;
+    around(&mut other)?;
+    match prepare::alone(&mut other).spawn() {
+        Ok(_) => println!("native         pipelines go on being made after the game is closed"),
+        Err(e) => println!("native         the pipelines are left to the next start: {e}"),
+    }
+    Ok(())
+}
+
+/// Has the pipelines made with no game behind them (`run --prepare`), and says why where that fails. What came of it is the last line printed
+/// ([`prepare::Job::without_play`]); one that was told to stop says nothing.
+fn without_play(game: &Path, folder: &Path, build: &str, job: &prepare::Job, around: &dyn Fn(&mut Command) -> Result<()>) -> Result<()> {
+    // (Twice, as in a start: the programs may turn out to have come to harm on the disk.)
+    let mut again = true;
+    loop {
+        // (Where all is there it takes no room. The program looks all the same: the player is told what it counts.)
+        if let Some(why) = job.no_room().filter(|_| !job.is_done()) {
+            bail!("{why}");
+        }
+        let mut other = job.command("native-ready")?;
+        around(&mut other)?;
+        let ended = match preload_ui::show(other, &PREPARING) {
+            Outcome::Finished(ended) => ended?,
+            Outcome::PlayNow | Outcome::Quit => return Ok(()),
+        };
+        if !again || making::missing(folder, build, &making::STEPS).is_empty() {
+            if !ended.success() {
+                bail!("{}", preload_ui::why().unwrap_or_else(|| ended.to_string()));
+            }
+            return Ok(());
+        }
+        again = false;
+        println!("native         the file of the game's programs came to harm on the disk since it was made");
+        if !make(game, folder, build, job)? {
+            return Ok(());
+        }
+    }
 }
 
 /// The player's data and the cache as the game's program is told them. Where nobody set them in Windows (`outside`), they are marked as our own: a
@@ -519,6 +591,7 @@ pub(crate) fn helper() -> Option<i32> {
             making::more(game, folder, &build.to_string_lossy()).map(|()| 0)
         }
         ("native-prepare", job) => prepare::Job::read(job).and_then(|job| job.before_play()),
+        ("native-ready", job) => prepare::Job::read(job).and_then(|job| job.without_play()),
         ("native-later", job) => prepare::Job::read(job).and_then(|job| job.behind_the_game()),
         _ => return None,
     };

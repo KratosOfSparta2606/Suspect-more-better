@@ -21,12 +21,11 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 use super::Pane;
 use super::figures::Figures;
+use super::load::own_memory;
 use super::page::Colour;
 use super::words::say;
 use crate::render::figures::{Counted, Kept, Made};
@@ -79,9 +78,10 @@ const LINE_BYTES: u64 = 64 << 20;
 /// A frame at thirty a second, in microseconds.
 const MARK: u64 = 33_333;
 
-/// The kinds of [`render::slow`] on the bar. Not there: the driver's long calls, what it compiles and what stood still, which happen inside of others.
+/// The kinds of [`render::slow`] on the bar. Not there: the driver's long calls, what it compiles, what stood still, what goes ahead of lists and the wait for
+/// the books of the card's memory, which happen inside of others, and the reads of threads that do nothing else than load.
 /// (None has a colour of its own: a part of a bar has the tone of its place in it, [`stats::largest_first`].)
-const HELD: [(On, &str, &str); KINDS - 3] = [
+const HELD: [(On, &str, &str); KINDS - 6] = [
     (On::Card, "GPU", "Waits for GPU"),
     (On::Programs, "PRG", "Waits for programs"),
     (On::Textures, "TXW", "Waits for textures"),
@@ -97,7 +97,8 @@ const HELD: [(On, &str, &str); KINDS - 3] = [
     (On::Books, "TXB", "Textures' books"),
 ];
 
-/// The PC's memory in bytes: what of the game's is in it, and all the game has; free, all of it, and what is left with the page file.
+/// The PC's memory in bytes: what of the game's is in it, and all the game was promised ([`own_memory`]); free, all of it, and what is left with the
+/// page file.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Memory {
     game: u64,
@@ -109,20 +110,20 @@ struct Memory {
 
 impl Memory {
     fn now() -> Option<Memory> {
-        let mut game = PROCESS_MEMORY_COUNTERS { cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32, ..Default::default() };
-        // SAFETY: questions about this process and the system; both structures say how large they are.
+        let [game, committed] = own_memory()?;
+        // SAFETY: a question about the system; the structure says how large it is.
         unsafe {
             let mut all: MEMORYSTATUSEX = std::mem::zeroed();
             all.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
-            let known = K32GetProcessMemoryInfo(windows::Win32::Foundation::HANDLE(GetCurrentProcess()), &mut game, game.cb).as_bool() && GlobalMemoryStatusEx(&mut all) != 0;
-            known.then(|| Memory {
-                game: game.WorkingSetSize as u64,
-                committed: game.PagefileUsage as u64,
-                free: all.ullAvailPhys,
-                all: all.ullTotalPhys,
-                left: all.ullAvailPageFile,
-            })
+            (GlobalMemoryStatusEx(&mut all) != 0).then(|| Memory { game, committed, free: all.ullAvailPhys, all: all.ullTotalPhys, left: all.ullAvailPageFile })
         }
+    }
+}
+
+impl Memory {
+    /// What of the PC's memory is in use, by all programs, and how much it has.
+    fn in_use(&self) -> String {
+        format!("{:.1}/{:.0} GB", gigabytes(self.all.saturating_sub(self.free)), gigabytes(self.all))
     }
 }
 
@@ -198,18 +199,33 @@ fn rate(ms: f32) -> String {
     format!("{:.1}", 1000.0 / ms.max(0.001))
 }
 
+/// The engine's own frames a second and how many pictures there are to each, under how many come to the screen ("32 FPS Native · FG x2").
+fn native(frame: Option<f32>, times: u32) -> String {
+    format!("{} FPS Native · FG x{times}", frame.map_or("-".into(), |ms| format!("{:.0}", 1000.0 / ms.max(0.001))))
+}
+
 impl Facts {
-    /// How fast the game runs. What the engine draws is white, large; what is generated on top of that is ice blue.
+    /// How fast the game runs: what comes to the screen, large. With generated pictures that is ice blue, and the engine's own frames stand under it in
+    /// white.
     fn head(&self, look: &Look) -> Vec<Row> {
         let n = &self.numbers;
-        let mut rows = vec![strong("FPS", n.frame.map_or("-".into(), rate), theme::TEXT_MAIN), metric("Frame", n.frame.map_or("-".into(), |ms| format!("{ms:.1} ms")), theme::TEXT_MAIN)];
+        let mut rows = match n.shown {
+            Some(shown) => vec![strong("On screen", shown.said() + " FPS", theme::ACCENT), Row::Under(native(n.frame, shown.times))],
+            None => vec![strong("FPS", n.frame.map_or("-".into(), rate), theme::TEXT_MAIN)],
+        };
+        rows.push(metric(self.own("Frame", "Frame · Native"), n.frame.map_or("-".into(), |ms| format!("{ms:.1} ms")), theme::TEXT_MAIN));
         // (How long each of the last frames took, as a line: with the graphs, and while there are frames.)
         if look.has(Part::Graphs) && !n.last.is_empty() {
             rows.push(Row::Trace(n.last[n.last.len().saturating_sub(FRAMES)..].to_vec()));
         }
-        // (What the window gets, the engine's own among them. While none are made there is no line.)
-        rows.extend(n.shown.map(|shown| metric("With frame gen", format!("{shown} FPS"), theme::ACCENT)));
+        // (Half the frames after a click on the other screen look like a fault otherwise.)
+        rows.extend(n.rests.then(|| metric("Frame gen", "Rests (other window)".into(), theme::TEXT_THIRD)));
         rows
+    }
+
+    /// The name of a number of the engine's own frames: `beside`, if generated pictures are shown between them.
+    fn own(&self, plain: &'static str, beside: &'static str) -> &'static str {
+        if self.numbers.shown.is_some() { beside } else { plain }
     }
 
     /// Whether the card's memory is full.
@@ -238,8 +254,8 @@ impl Facts {
         if look.has(Part::Fps) {
             let mut rows = self.head(look);
             if let Some([hundredth, _, longest]) = n.slow.filter(|_| n.last.len() >= ENOUGH) {
-                rows.push(metric("1% low", rate(hundredth) + " FPS", theme::TEXT_MAIN));
-                rows.push(metric("Longest", format!("{longest:.0} ms"), theme::TEXT_THIRD));
+                rows.push(metric(self.own("1% low", "1% low · Native"), rate(hundredth) + " FPS", theme::TEXT_MAIN));
+                rows.push(metric(self.own("Longest", "Longest · Native"), format!("{longest:.0} ms"), theme::TEXT_THIRD));
             }
             parts.push(rows);
         }
@@ -257,8 +273,8 @@ impl Facts {
             meters.extend(n.processor.map(|[_, all]| meter("CPU", format!("{all:.0}%"), all / 100.0, theme::TEXT_MAIN)));
         }
         if let Some(m) = self.memory.filter(|_| look.has(Part::Memory)) {
-            let (used, colour) = (m.all.saturating_sub(m.free), if m.free < 3 << 30 { theme::WARNING } else { theme::TEXT_MAIN });
-            meters.push(meter("RAM", format!("{:.1}/{:.0} GB", gigabytes(used), gigabytes(m.all)), share(used, m.all), colour));
+            meters.push(metric("Game RAM", format!("{:.1} GB", gigabytes(m.game)), theme::TEXT_MAIN));
+            meters.push(meter("PC RAM", m.in_use(), share(m.all.saturating_sub(m.free), m.all), if m.free < 3 << 30 { theme::WARNING } else { theme::TEXT_MAIN }));
         }
         parts.push(meters);
         if look.has(Part::Picture) {
@@ -284,9 +300,9 @@ impl Facts {
             rows.extend(n.less.map(|[asked, shown]| metric("Frame gen", format!("{shown}x / {asked}x"), theme::TEXT_MAIN)));
             match n.slow.filter(|_| n.last.len() >= ENOUGH) {
                 Some([hundredth, thousandth, longest]) => rows.extend([
-                    metric("1% low", rate(hundredth) + " FPS", theme::TEXT_MAIN),
-                    metric("0.1% low", rate(thousandth) + " FPS", theme::TEXT_MAIN),
-                    metric("Longest", format!("{longest:.0} ms"), theme::TEXT_THIRD),
+                    metric(self.own("1% low", "1% low · Native"), rate(hundredth) + " FPS", theme::TEXT_MAIN),
+                    metric(self.own("0.1% low", "0.1% low · Native"), rate(thousandth) + " FPS", theme::TEXT_MAIN),
+                    metric(self.own("Longest", "Longest · Native"), format!("{longest:.0} ms"), theme::TEXT_THIRD),
                 ]),
                 None => rows.push(metric("Longest", "-".into(), theme::TEXT_THIRD)),
             }
@@ -342,6 +358,7 @@ impl Facts {
             let mut rows = Vec::new();
             if let Some(m) = self.memory {
                 rows.push(metric("Game RAM", format!("{:.1} GB", gigabytes(m.game)), theme::TEXT_MAIN));
+                rows.push(metric("PC RAM", m.in_use(), theme::TEXT_MAIN));
                 rows.push(small("Commit", format!("{:.1} GB", gigabytes(m.committed)), theme::TEXT_THIRD));
             }
             // (The textures' own store in the PC's memory.)
@@ -358,6 +375,8 @@ impl Facts {
                     let late = if cache.expired_asked > 0 { format!(" · {} {}", cache.expired_asked, say("late")) } else { String::new() };
                     rows.push(small("Cache kept", format!("{} {} · {} {}{late}", cache.captures, say("captured"), cache.expired, say("expired")), theme::TEXT_THIRD));
                 }
+            } else if render::host_cache::off_by_the_card() {
+                rows.push(small("RAM cache", say("Off on this card").into_owned(), theme::TEXT_THIRD));
             }
             if let Some([own, beside]) = self.card {
                 let of = |[used, given]: [u64; 2]| format!("{:.1}/{:.1} GB", gigabytes(used), gigabytes(given));
@@ -379,7 +398,7 @@ impl Facts {
             }
             if let Some(m) = self.memory {
                 let colour = if m.free < 3 << 30 { theme::WARNING } else { theme::TEXT_MAIN };
-                rows.push(metric("Free RAM", format!("{:.1}/{:.0} GB", gigabytes(m.free), gigabytes(m.all)), colour));
+                rows.push(metric("Free RAM", format!("{:.1} GB", gigabytes(m.free)), colour));
                 rows.push(small("RAM + page file left", format!("{:.1} GB", gigabytes(m.left)), theme::TEXT_THIRD));
             }
             // (While some are being made, stutter and missing things come from that.)

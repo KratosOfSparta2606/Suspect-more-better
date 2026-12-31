@@ -20,7 +20,7 @@
 //!
 //! | Tier | Budget | Starts from | Basis |
 //! |---|---|---|---|
-//! | 0 | under 5.5 GB | ULTRA PERFORMANCE rows at 640x360, DLSS Ultra Performance | player reports (4-6 GB laptops, 9-20 fps) |
+//! | 0 | under 5.5 GB | ULTRA PERFORMANCE rows, DLSS Ultra Performance (a third of the picture each way) | player reports (4-6 GB laptops, 9-20 fps) |
 //! | 1 | 5.5 to 9 GB | LOW (Series S, 960x540, DLSS Performance) | **measured**: an RTX 2070 SUPER 8 GB, ReBAR off; player reports agree (10-22 fps) |
 //! | 2 | 9 to 14 GB | RTX and AMD: Series X at the monitor's size, 2560x1440 at the most, the upscaler on Quality; others: MEDIUM (Series S) | what a start without picks is on more than 8 GB; player reports |
 //! | 3 | 14 to 20 GB; AMD: 14 GB and more | play-rig's picks: Series X, 2560x1440, the upscaler on Quality, full textures | play-rig (one RTX 4080 16 GB, two runs) and player reports; AMD: by its memory, not measured |
@@ -529,7 +529,7 @@ pub fn recommend(hw: &Hardware) -> Recommendation {
             set(&mut rows, S_RES, "360");
             set(&mut rows, DLSS, "ultraperformance");
             reasons.push(format!(
-                "tier 0: Series S at 640x360 with DLSS Ultra Performance and low textures, what 4-6 GB laptops ended on at 9-20 fps ({PLAYERS})"
+                "tier 0: Series S with DLSS Ultra Performance (a third of the picture each way) and low textures, what 4-6 GB laptops ended on at 9-20 fps ({PLAYERS})"
             ));
         }
         Tier::T2 if as_rtx => {

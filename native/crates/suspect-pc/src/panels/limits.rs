@@ -11,6 +11,8 @@ pub(super) struct Also {
     pub(super) most: Option<u32>,
     /// Because the screen shows no more, and the player wants it so.
     pub(super) for_screen: bool,
+    /// Generated pictures wait for the screen's refresh: its rate, how many times the frames there are, and the real ones that leaves.
+    pub(super) vsync: Option<[u32; 3]>,
     /// What Windows can still promise: memory and page file.
     pub(super) promise: Option<u64>,
     /// Milliseconds Reflex holds each frame back, if it is on.
@@ -21,6 +23,7 @@ pub(super) struct Also {
 
 impl Also {
     pub(super) fn now() -> Also {
+        use crate::render::{frames, reflex};
         use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
         // SAFETY: a question with a structure that says how large it is.
         let promise = unsafe {
@@ -28,7 +31,14 @@ impl Also {
             all.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
             (GlobalMemoryStatusEx(&mut all) != 0).then_some(all.ullAvailPageFile)
         };
-        Also { most: crate::render::frames::most(), for_screen: crate::render::frames::screen_holds(), promise, reflex: crate::render::reflex::holds(), slow_memory: crate::advice::slow_memory() }
+        Also {
+            most: frames::most(),
+            for_screen: frames::screen_holds(),
+            vsync: frames::real_now(),
+            promise,
+            reflex: reflex::holds(),
+            slow_memory: crate::advice::slow_memory(),
+        }
     }
 }
 
@@ -47,6 +57,8 @@ fn causes(f: &Figures, also: &Also) -> Vec<(String, String)> {
         all.push((with("Windows has only {} GB of memory left to give", &[&format!("{:.1}", left as f64 / f64::from(1 << 30))]), "Close other programs, or make room for the page file"));
     }
     let most = also.most.filter(|&most| 1000.0 / frame >= 0.95 * most as f32);
+    // (The number is a whole one, so the rate may be up to one above it. Well above that the driver does not let them wait.)
+    let vsync = also.vsync.filter(|&[.., real]| (0.95 * real as f32..=1.05 * (real + 1) as f32).contains(&(1000.0 / frame)));
     if f.waiting > 0 {
         all.push((with("Pipelines are being made ({})", &[&f.waiting]), "It passes by itself"));
     }
@@ -56,6 +68,13 @@ fn causes(f: &Figures, also: &Also) -> Vec<(String, String)> {
         }
         (Some(most), _) => all.push((with("The limit of {} frames a second", &[&most]), "Set a higher limit")),
         (None, Some(busy)) if busy >= BUSY => all.push((with("The graphics card, busy {}%", &[&whole(busy)]), "A lower render size or upscaler mode, or less ray tracing")),
+        (None, _) if vsync.is_some() => {
+            let [hertz, times, real] = vsync.unwrap_or_default();
+            all.push((
+                with("VSync: this screen of {} Hz leaves {} real frames a second at {}x", &[&hertz, &real, &times]),
+                "\"Sync interval\" on Default (Game) and \"Allow tearing\" on (from the next start), or a lower frame generation",
+            ));
+        }
         (None, Some(busy)) if busy >= NEARLY && also.reflex.is_some_and(|ms| ms >= HELD * frame) => {
             let held = also.reflex.unwrap_or_default();
             all.push((with("The graphics card, busy {}%: Reflex holds each frame back {} ms for it", &[&whole(busy), &whole(held)]), "A lower render size or upscaler mode, or less ray tracing"));
@@ -147,6 +166,17 @@ mod tests {
         assert!(first(&f, &Also { most: Some(50), ..Also::default() }).starts_with("The limit of 50"));
         assert!(first(&f, &Also { most: Some(50), for_screen: true, ..Also::default() }).starts_with("The screen's rate: 50"));
         assert!(first(&f, &Also { most: Some(60), ..Also::default() }).starts_with("The graphics card"));
+        // VSync with generated pictures: 60 Hz at 2x.
+        let held = Figures { frame: Some(1000.0 / 30.0), card: Some(50.0), ..f.clone() };
+        let vsync = Also { vsync: Some([60, 2, 30]), ..Also::default() };
+        assert_eq!(first(&held, &vsync), "VSync: this screen of 60 Hz leaves 30 real frames a second at 2x");
+        assert!(causes(&held, &vsync)[0].1.contains("\"Allow tearing\" on (from the next start)"));
+        assert!(first(&Figures { card: Some(88.0), ..held.clone() }, &Also { reflex: Some(12.0), ..vsync }).starts_with("VSync"));
+        assert!(first(&Figures { card: None, ..held.clone() }, &vsync).starts_with("VSync"));
+        assert!(first(&Figures { card: Some(98.0), ..held.clone() }, &vsync).starts_with("The graphics card, busy 98%"));
+        assert!(first(&held, &Also { most: Some(30), ..vsync }).starts_with("The limit of 30"));
+        // It is not what holds back frames that take longer, or that do not wait.
+        assert!([25.0, 60.0f32].iter().all(|&rate| first(&Figures { frame: Some(1000.0 / rate), ..held.clone() }, &vsync).starts_with("The processor")));
         assert!(first(&f, &Also { promise: Some(1 << 30), ..Also::default() }).starts_with("Windows has only 1.0 GB"));
         let full = Figures { waiting: 3, card_memory: Some([98, 100].map(|n| n << 26)), ..f };
         let all = causes(&full, &Also::default());

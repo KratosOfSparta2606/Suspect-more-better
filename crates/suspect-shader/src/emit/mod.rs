@@ -110,9 +110,11 @@ pub use by_hash::{code_key, rules_for};
 pub mod sites;
 mod container;
 mod counted;
+mod fresh_rays;
 pub mod handed;
 #[cfg(any(feature = "host", all(test, windows)))]
 pub mod host;
+mod lamps_lit;
 mod lens;
 mod lower;
 mod strands;
@@ -135,6 +137,7 @@ use crate::{ShaderError, io, ir, resource, structure};
 
 pub use postfx::{Strips, postfx_asked, postfx_key, postfx_strip_flags, postfx_strips_for, with_postfx_strips};
 pub use sampler::StaticSampler;
+pub use fresh_rays::has_fresh_rays;
 pub use lens::has_wide_lens;
 pub use strands::has_told_strands;
 pub use thirds::has_thirds;
@@ -394,7 +397,7 @@ pub(crate) fn with_lean<T>(on: bool, f: impl FnOnce() -> T) -> T {
 pub enum Radeon {
     /// The RX 6000 cards.
     Rdna2,
-    /// The same with every lane going on past a kill, as on the later ones: on trial.
+    /// The same with every lane going on past a kill, as on the later ones.
     Rdna2GoingOn,
     Later,
     /// The same with Mesa's driver, under Wine: every lane goes on past a kill in panes of glass too ([`LEAVE_AT_THE_KILL`]).
@@ -449,6 +452,45 @@ pub(crate) fn radeon() -> Option<Radeon> {
         4 => Some(Radeon::LaterGoingOn),
         _ => Some(Radeon::Later),
     }
+}
+
+static RADEON_CLEAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// For the programs of the native renderer's pack on an AMD card, beside [`set_radeon`]: they get the clean-up stage of [`lean`] ones too
+/// (`bitcode::opt::lean`), and nothing else of theirs. Their places in the heap stay bounded, what is said of a place that differs between lanes
+/// stays said, views stay behind their branches, and none of what the stage does for waves of 32 alone is done where the card has wider ones.
+pub fn set_radeon_clean(on: bool) {
+    RADEON_CLEAN.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the programs get that stage on this card: NVIDIA's ([`lean`]), and a Radeon's that asks for it ([`set_radeon_clean`]).
+pub(crate) fn cleans() -> bool {
+    #[cfg(test)]
+    let asked = TEST_CLEAN.get();
+    #[cfg(not(test))]
+    let asked = RADEON_CLEAN.load(std::sync::atomic::Ordering::Relaxed);
+    lean() || asked && radeon().is_some() && !PLAIN.get()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What is asked for on this thread, in place of [`set_radeon_clean`] (tests).
+    pub(crate) static TEST_CLEAN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+static RADEON_ONE_VIEW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// For the programs of the native renderer's pack on an AMD card, beside [`set_radeon`]: a wave opens one view at a time. Compute programs too read a
+/// place in a heap that all lanes have together from the first of them (`bitcode::opt::more`, `views_of_the_first_lane`), and in those of ours for
+/// shadows by rays, where each lane has a view of its own, the wave goes through these one by one (`shaders/replace/one_view.hlsli`). For RX 7000
+/// cards, which are lost in the sun's; nobody has tried it on one yet.
+pub fn set_radeon_one_view(on: bool) {
+    RADEON_ONE_VIEW.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// See [`set_radeon_one_view`].
+pub fn one_view() -> bool {
+    RADEON_ONE_VIEW.load(std::sync::atomic::Ordering::Relaxed) && radeon().is_some()
 }
 
 static INTEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -550,12 +592,32 @@ pub(crate) fn radeon_tries(which: u8) -> bool {
     radeon().is_some() && TRIED.load(std::sync::atomic::Ordering::Relaxed) & which != 0
 }
 
+/// What [`set_touches`] can ask for: a lamp behind the sixteenth in a block of 16 x 16 pixels is lit without a shadow there, not dark (`lamps_lit`).
+pub const TOUCH_LAMPS: u8 = 1;
+/// Reflections take no light from rays of earlier frames (`fresh_rays`).
+pub const TOUCH_REFLECTIONS: u8 = 2;
+/// The names of the [`set_touches`], as a player writes them, in the order of their bits.
+pub const TOUCHES: &[&str] = &["lamps", "reflections"];
+
+static TOUCHED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// For the programs of the native renderer's pack, on every card: what mends the picture one program makes, and is to be seen in the game before
+/// it is for all (`SUSPECT_NATIVE_PICTURE_TRY`). Classic asks for none of it: the key of its kept programs ([`rules_for`]) does not know of them.
+/// Once one is for all it needs a word in `anew` of `suspect-pack`, and packs of a new number on every card, or nobody with a pack gets it.
+pub fn set_touches(touches: u8) {
+    TOUCHED.store(touches, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn touched(which: u8) -> bool {
+    TOUCHED.load(std::sync::atomic::Ordering::Relaxed) & which != 0
+}
+
 thread_local! {
     /// See [`without_lean`].
     static PLAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Runs `f` as if nobody had asked for [`set_lean`], on this thread: the other form of a program that some driver refuses as it is.
+/// Runs `f` as if nobody had asked for [`set_lean`] or [`set_radeon_clean`], on this thread: the other form of a program that some driver refuses as it is.
 pub fn without_lean<R>(f: impl FnOnce() -> R) -> R {
     let before = PLAIN.replace(true);
     let out = f();
@@ -1031,8 +1093,9 @@ pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
     tile_balance::apply(&c, &mut native);
     lens::apply(&c, &mut native);
     let told = strands::apply(&c, &mut native);
-    let p = crate::spill::build(&native)?;
-    lower::with_told(told, || lower::with_exact_thirds(thirds::place(&c), || translated(&c, &native, &p)))
+    let p = lamps_lit::apply(&c, crate::spill::build(&native)?);
+    let fresh = fresh_rays::place(&c, &p);
+    lower::with_told(told, || lower::with_exact_thirds(thirds::place(&c), || lower::with_fresh_rays(fresh, || translated(&c, &native, &p))))
 }
 
 /// The program of `c`, built as `p`.
@@ -1136,9 +1199,9 @@ pub fn differs_by_diagnostics(container: &[u8]) -> bool {
 /// leaving at the kill ([`structure::without_live_quads`]), as before they went on.
 ///
 /// On an AMD card ([`set_radeon`]) no lane asks its quad: with that form its driver lost the card seconds into the world. Every lane goes on
-/// past the kill there and is left out where the program writes, so its neighbours keep what they sample with; on RX 6000 cards
-/// the killed ones leave at the kill unless the player asks otherwise ([`Radeon::Rdna2GoingOn`]): their neighbours then read textures at a wrong
-/// level, thin stepped lines above trees. So do those of a few programs ([`LEAVE_AT_THE_KILL`]) on the later ones. For Intel's: [`kills`].
+/// past the kill there and is left out where the program writes, so its neighbours keep what they sample with. On RX 6000 cards that is
+/// asked for ([`Radeon::Rdna2GoingOn`]); else the killed ones leave at the kill, and their neighbours read textures at a wrong
+/// level, thin stepped lines above trees. Those of a few programs ([`LEAVE_AT_THE_KILL`]) leave on all of them. For Intel's: [`kills`].
 fn translate_built(c: &Container, native: &NativeProgram, p: &ir::Program) -> Result<HostShader, ShaderError> {
     FELL_BACK.with(|f| f.set(None));
     if native.stage != HwStage::Ps {

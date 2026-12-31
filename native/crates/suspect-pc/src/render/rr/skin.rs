@@ -101,6 +101,12 @@ pub(super) fn rest(long: Duration) {
     }
 }
 
+/// Without the guides of the tests before: each test numbers its textures from one, and a picture of theirs would pass for one of this test's.
+#[cfg(test)]
+pub(super) fn forget() {
+    held(&KEPT).skins.clear();
+}
+
 /// How many guides there are, and how many more that lists may still use.
 #[cfg(test)]
 pub(super) fn count() -> (usize, usize) {
