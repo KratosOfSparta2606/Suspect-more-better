@@ -38,7 +38,7 @@
 // that mean, in the blend's compressed space. And the like pixels the test needs: with fewer (thin cover such
 // as foliage) the floor holds as before.
 #ifndef STEADY_CLIP
-#define STEADY_CLIP 2.5f
+#define STEADY_CLIP 1.5f
 #endif
 #ifndef STEADY_CLIP_REL
 #define STEADY_CLIP_REL 0.1f
@@ -232,15 +232,15 @@ float3 hold_round_copy(float3 c, float u)
 // frames up, 11 to 15 with one to five down. Every pixel is counted so, also where the view moves.
 // Where held, the stores are rounded up or down by their remainder, so that a move of less than half a step a frame is
 // not lost (and the 11/11/10-bit copy, which is cut off downward, does not darken).
-#define HOLD_FRAMES 96
+#define HOLD_FRAMES 48
 #define HOLD_VIEW 1.5f
 #define HOLD_OWN 1.5f
 #define HOLD_ROUGH 0.8f
 #define HOLD_TIER 0.05f
-#define HOLD_UP 4
-#define HOLD_DOWN 6
+#define HOLD_UP 1
+#define HOLD_DOWN 2
 #define HOLD_OPEN 2
-#define HOLD_RATIO 2.0f
+#define HOLD_RATIO 1.45f
 
 // Where the view moves over a surface that does not move itself, a whole history of the matte light is blended over
 // PAN_FRAMES frames. The floor's few let the light boil as long as the camera turned. It is given up at once where the
@@ -249,10 +249,10 @@ float3 hold_round_copy(float3 c, float u)
 // frame at a time: beside a lamp the floor's guard sent it back to the title's few frames again and again, so that none
 // grew whole until the view came to rest. Else the floor's rules hold. A pixel without a whole history shows little more
 // than this frame's gather, so that is kept within NEW_RATIO of the light further off.
-#define PAN_FRAMES 64
-#define PAN_CHANCE 32
+#define PAN_FRAMES 16
+#define PAN_CHANCE 12
 #define NEW_RATIO 1.3f
-#define PAN_RATIO 1.6f
+#define PAN_RATIO 1.45f
 #define PAN_CONF 0.2f
 // The faster the view moves, the less exactly the motion vectors and the matrices agree: a surface counts as at rest
 // if they are apart by less than this part of the view's own step.

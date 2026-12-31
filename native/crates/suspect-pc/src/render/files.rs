@@ -2174,8 +2174,9 @@ impl Files {
         let key = tiles::key(&range.desc);
         let mut r = Record::new(key, self.layout(&key), range.kind);
         (r.cpu_read, r.shifted, r.content) = (range.cpu_read, range.shifted, range.content);
-        // When `texture_detail` is "1 level down" or "2 levels down", also skip the finest mip(s) on large
-        // mipmapped `Kind::Whole` GPU textures (>= 1024px) so VRAM drops by ~500-650 MiB instead of only ~59 MiB.
+        // When `texture_detail` is "1 level down" or "2 levels down", skip the finest mip(s) ONLY on large
+        // mipmapped `Kind::Whole` color textures (>= 2048px). Never touch BC4/BC5 normal/roughness/pore maps
+        // (DXGI_FORMAT 79..=84) or 1024px character/skin textures so skin and micro-detail stay 100% crisp.
         let mut first = range.first;
         if range.kind == Kind::Whole && !range.cpu_read && !range.shifted && first == 0 {
             let drop = crate::engine::coarser().min(2);
@@ -2183,7 +2184,8 @@ impl Files {
                 && let Some(l) = &r.layout
                 && !tiles::volume(l)
                 && l.desc.mips >= 4
-                && l.desc.width.max(l.desc.height) >= 1024
+                && !matches!(key[8], 79..=84)
+                && l.desc.width.max(l.desc.height) >= 2048
             {
                 first = drop.min(l.desc.mips.saturating_sub(2));
             }
