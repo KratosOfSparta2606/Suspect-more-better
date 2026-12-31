@@ -224,6 +224,14 @@ six frames after the last one went (frames that count, see below). It is card me
 * Until 12-23 the whole piece stayed shown for good: after a few changes of the lighting's settings its work buffers lay behind the bus, or partly nowhere,
   and the picture was blurred, dark, and took up to five times as long. The log's `space:` line counts what is named and which buffers lie with
   others; `SUSPECT_NATIVE_PC_RENDER_SPACE=1` writes down each (`vtest\named_memory.py` reads that).
+* **An AMD card under Wine sees only what it needs of the title's own memory, with `SUSPECT_NATIVE_PC_PIECES_LATER=1`.** (Off by itself until it is known why the
+  picture stood still after ten minutes on an RX 9070.) There the kernel looks at every page of memory that is opened by its
+  address whenever a list goes out, so what is open costs with every submission (some 9 us for each MiB on an RX 9070). A block is a reserved buffer, and
+  parts of 512 KiB are opened as somebody asks for bytes in them (`Space::open_parts`). A part is closed when nobody has asked for 300 frames, and
+  after twice as many each time it came back, 4,800 at the most (`Space::close_unused`); its address stays the same. What is not asked for anew each time keeps its parts open: a view
+  in one of the engine's slots (`Space::pin`), and a buffer that both use. `SUSPECT_NATIVE_PC_PIECES_CLOSE=0` closes nothing. Without
+  the first of the two every block is opened as a whole from the start, as on other systems. For the same reason files go to the card with one list at a time instead of three
+  (`SUSPECT_NATIVE_PC_FILES_LISTS=<1..16>`). The line `parts of the title's memory` in the log says what is open and for whom.
 * **Memory goes back.** Granules are dealt out of 4 MiB heaps, the first heaps first. Up to 48 MiB of empty heaps stay for reuse. The rest
   go back to the card after 300 empty frames or five seconds, or at once when the card's memory is short. Places in the windows still show a
   heap's tiles after their buffers went, so before a heap goes those are pointed at
@@ -801,7 +809,7 @@ stuttered for half a minute. So, as other games of the PC do it, everything is c
     for longest. When that is one pipeline for a minute, and since it began 4 GB have come to the process with little left as above (or 16 GB, whatever is
     left), the pipeline goes on the list and the game begins again without it, with its saves on disk. If the list cannot be written, the game only ends.
     (The longest of 1,043 pipelines that players' draws waited for was there after 3.3 seconds.)
-    After 30 crashes, or three in a row that brought nothing, it is over, and the next start goes on there. Only an end by an error of
+    A card that is lost ends the process too, and says nothing about the pipelines left: the next one waits 5 to 20 s for the card. After 30 such ends, or three in a row that brought nothing, it is over, and the next start goes on there. Only an end by an error of
     Windows' (0xc...) is a crash; one that was ended from outside is none.
   * How far it is goes by what is left to do and not by how many: a pipeline whose two programs the driver has just had takes it 3 ms, the first of a pair
     220 on average and one of the large programs of compute 15 seconds. The driver's time goes with the length of a program's code
@@ -968,8 +976,9 @@ of it is looked at anew from its new place, or the road seen from below would st
 something, as behind the wall beside a door, does not end there but gets the light of the room it goes into. Reflections find in the same directions what is
 where they go. The camera for this is in the constants of the engine's programs.
 
-Where that program did not run, or something it reads is not what we know, the light is put over the picture instead, as before. `probe_light` (on) at off
-does that everywhere, to compare the two.
+Where that program did not run for 60 frames, or something it reads is not what we know, the light is put over the picture instead, as before. `probe_light`
+(on) at off does that everywhere, to compare the two. A frame or a few without answers change nothing: the lists are recorded by several threads, so the one
+that resolves the light may come first, and what no lamp lights went dark at night for as long as that was so. The line of counts says how often it was.
 
 The settings count from the next frame on; their variables are `SUSPECT_NATIVE_AMBIENT`, `SUSPECT_NATIVE_PROBE_NEUTRAL`, `SUSPECT_NATIVE_AMBIENT_AIR`, `SUSPECT_NATIVE_AMBIENT_SPECULAR` and
 `SUSPECT_NATIVE_MIRROR_AMBIENT`, with any number. Water keeps the sky it reflects. The log says once for each program
@@ -1313,8 +1322,12 @@ was lost, so the log can still name them then.
 | `SUSPECT_NATIVE_PC_RENDER_FOG_DOTS=1`, `=0` | the lone dots of RX 9000 cards are taken out of the fog on every card, or on none (`smooth/fog.rs`, `lone`) |
 | `SUSPECT_NATIVE_WATER_FILTER=1` | what water mirrors is gathered from its rays (`smooth/water.rs`) |
 | `SUSPECT_NATIVE_WHAT_LIMITS_FPS=1` | the panel that says what limits the frames (F2) is there from the start |
-| `SUSPECT_NATIVE_PC_RENDER_DRAIN=<programs>[:n]` | mesh draws of these programs (16 digits each, commas between them, or `all`) go one after another, or `n` at once: for a card that hangs in a long run of them (`drain.rs`). On Intel's cards it is `all` unless something else is said |
-| `SUSPECT_NATIVE_MESH_REST=<0\|1>` | a plain pipeline that draws nothing takes a mesh pipeline's place in a list before anything but a mesh draw is recorded, and the mesh pipeline comes back behind the barriers of its next draw (`1`), or it stays in place (`0`): for an Arc B580 that stopped (`0x887A0006`) with one left there (`mesh_rest.rs`). `0` by itself on every card, whose lists are then as they were. A B580's driver was also seen to go wrong behind the first 64 KiB of a list's memory. On Intel's driver 76 mesh draws with the plain pipeline behind them filled those, of dispatches 264 did not (measured by OreoFR), and nothing here ends a list before that. With `SUSPECT_NATIVE_PC_RENDER_DRAIN=all`, as it is by itself on Intel's cards, every mesh draw puts both pipelines in place; with `0` those in a row keep theirs. So a card lost with both on does not say that this is of no use: try it with `SUSPECT_NATIVE_PC_RENDER_DRAIN=0` too |
+| `SUSPECT_NATIVE_PC_RENDER_DRAIN=<programs>[:n]` | mesh draws of these programs (16 digits each, commas between them, or `all`) go one after another, or `n` at once: for a card that hangs in a long run of them (`drain.rs`) |
+| `SUSPECT_NATIVE_MESH_REST=<0\|1>` | a plain pipeline that draws nothing takes a mesh pipeline's place in a list before anything but a mesh draw is recorded, and the mesh pipeline comes back behind the barriers of its next draw (`1`), or it stays in place (`0`): for an Arc B580 that stopped (`0x887A0006`) with one left there (`mesh_rest.rs`). `1` by itself on Intel's cards alone |
+| `SUSPECT_NATIVE_LIST_CUT=<n>` | a long list of ours goes on in the next one, which runs right behind it, once it holds so many units of 256 bytes: 4 a draw or a dispatch, 16 a mesh draw that puts its pipeline in place, 10 a copy or a clear, 4 a ray structure's build, 1 a barrier; `0`: never. The driver of an Arc B580 goes wrong behind the first 64 KiB of a list's memory (`recorder.rs`, `list_cut`). By itself 256 on Intel's cards, on the Arc A series only in our own loops over many structures and copies, and 0 on every other card |
+| `SUSPECT_NATIVE_DEPTH16_AS_32=<0\|1>` | the title's 16-bit depth textures are made in 32 bits (`depth16.rs`): an Arc B580 stopped on reads of arrays of 16-bit shadow maps. `1` by itself on the Arc B series alone |
+| `SUSPECT_NATIVE_MASKED_BLEND=<0\|1>` | a colour target the engine masks whole is written with what it holds already, and the picture is the same (`pipelines.rs`, `holds_masked`): Intel's compiler leaves a target out that nothing is written to, and goes wrong. `1` by itself under Windows on Intel's cards but the first kind (Arc A, Core Ultra 100 and 200H). These pipelines have names of their own on disk, so a change of it compiles them once more |
+| `SUSPECT_NATIVE_RAYS_EMPTY_APART=<0\|1>` | the ray structure with nothing in it has memory of its own (`rays.rs`). `1` by itself on Intel's cards alone |
 | `SUSPECT_NATIVE_PC_RENDER_RAW_KEEPS=screen,earlier,bright` | with raw reflections: which of these stay as the engine has them, one or more, to find where a fault comes from: rays of screen space, earlier frames, and samples as they are, without our work on how bright they are (`rr/filters.rs`, `rr/energy.rs`) |
 | `SUSPECT_NATIVE_PC_RENDER_LEARN=0` | tells the driver every second that what it learnt about the programs is of no use any more. It does not stop the driver's own threads: on an RTX 2070 Super they worked as much as before (`driver.rs`) |
 | `SUSPECT_NATIVE_DRIVER_ASIDE=<0\|1>` | what the driver compiles behind the game goes on on the slow cores of a processor that has two kinds, in Windows' efficiency mode; by itself where there are four of those or more, with `1` where there are fewer too. Nothing is moved on a processor of one kind of core, and no other thread anywhere (`driver_aside.rs`) |
@@ -1328,7 +1341,7 @@ was lost, so the log can still name them then.
 | `SUSPECT_NATIVE_ANISO=<0 to 16>`, `SUSPECT_NATIVE_ANISO_ALL=0` | samples for surfaces seen at a slant (16); only where the engine's sampler asks for several itself. The paint of cars with a pattern never takes more than the engine asks for (`samplers.rs`, `DESCRIBED`) |
 | `SUSPECT_NATIVE_PC_RENDER_WAIT=0` | a draw whose pipeline is not made yet is left out instead of waiting up to 5 s |
 | `SUSPECT_NATIVE_PC_RENDER_RAYS=0` | no structures for rays are built: all are empty |
-| `SUSPECT_NATIVE_PC_RENDER_HAIR=game` | strands of hair two drawn pixels wide at least and blurred, as the title has them, with DLSS too. Without it: one pixel where DLSS makes the picture, and no blur close by (`render/hair.rs`) |
+| `SUSPECT_NATIVE_PC_RENDER_HAIR=0` (F1: Finer hair with DLSS) | strands of hair two drawn pixels wide at least and blurred, as the title has them, with DLSS too. Without it: one pixel where DLSS makes the picture, and no blur close by (`render/hair.rs`) |
 | `SUSPECT_NATIVE_PC_RENDER_NEAR=0`, `=1` | targets and depth rest in `COMMON` also with AMD's cards, or in the graphics queue's own layout with any card ("Where targets and depth rest"), to compare |
 | `SUSPECT_NATIVE_PC_RENDER_TIMES=1`, `=2`, `=0` | the card's clock for all frames, or for none (else a few of every 3,600) |
 | `SUSPECT_NATIVE_PC_RENDER_TIMES_NAMED=<n>` | how many kinds of work it names (36, and 14 kinds of draws) |
@@ -1462,6 +1475,7 @@ What the model gets besides, each found by a program of the engine's and each by
 * **Light under skin** (`rr/skin.rs`, `rr_skin.hlsl`): the engine lays its scattering over the lit picture in draws of their own. How bright the picture is
   is measured before the first and behind the last of them, and the difference goes to DLSS. `SUSPECT_NATIVE_RR_SSS_GUIDE=0` leaves it out. The log: `knows of skin`.
   Nobody has yet seen the game run with it.
+  With a mirror in view its picture gets the same draws in every frame. Each picture has its own guide, which goes once it was not written for five seconds.
 * **Raw reflections** (`rr_raw`, "Beer RR", off by default; from larp-more-better and VODKA). Four programs run in another form while the engine's filters are off
   (`rr::raw`): the three that begin rays take their two random numbers from a hash of the pixel and the frame in place of a table of 128 by 128 that repeats
   (`darner-shader`, `emit/lower/raw_rays.rs`), and the one that leaves rays out for the budget keeps all of them. The one that says which points take the light probes in place of a ray (`f0c91b4d2578f5bf`)

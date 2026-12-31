@@ -1170,7 +1170,8 @@ mod told {
 
 /// Mesh draws of a row each with a clear, a dispatch, copied bytes, a wait and a query between them, eight rows in all, the first one twice and one with
 /// its numbers from the card's memory: the picture, and what the list was told.
-fn meshes(name: &str) -> Option<(Vec<u32>, Vec<(&'static str, usize)>)> {
+/// `cut`: how long a list gets ([`list_cut`]). The picture, what went into the first list, and how many ran.
+fn meshes(name: &str, cut: u32) -> Option<(Vec<u32>, Vec<(&'static str, usize)>, usize)> {
     const MESHES: &str = "
         cbuffer W : register(b0) { uint4 w[1]; };
         struct O { float4 at : SV_Position; };
@@ -1196,6 +1197,7 @@ fn meshes(name: &str) -> Option<(Vec<u32>, Vec<(&'static str, usize)>)> {
     let pipeline = d.m.take(0x40);
     put(pipeline + 0x1d, 0x80u8);
     put(pipeline + 0x38, 1usize);
+    (d.rec.cut, d.rec.work_cut) = (cut, cut);
     let layout = d.m.take(0x90);
     put(layout + 0x30, d.layout(0, &[], &[], &[]));
     put(layout + 0x50, [0xffu8; 4]);
@@ -1267,9 +1269,10 @@ fn meshes(name: &str) -> Option<(Vec<u32>, Vec<(&'static str, usize)>)> {
     let picture = d.results(64);
     d.rec.segment();
     d.rec.tell();
-    assert_eq!((d.count(|c| &c.draws), d.count(|c| &c.left_out), d.ran.lock().unwrap().tokens.len()), (9, 0, 1), "{}", d.r.line());
+    assert_eq!((d.count(|c| &c.draws), d.count(|c| &c.left_out)), (9, 0), "{}", d.r.line());
     d.quiet();
-    Some((picture, told::all()))
+    let lists = d.ran.lock().unwrap().tokens.len();
+    Some((picture, told::all(), lists))
 }
 
 /// With the switch no mesh pipeline is in place when anything but a mesh draw goes into the list, also where draws wait for each other
@@ -1302,10 +1305,13 @@ fn a_mesh_pipeline_does_not_stay_behind_its_draws_with_the_switch() {
     let run = |name: &str, rests: &'static str, drained: bool| {
         mesh_rest::TEST.set(Some(rests));
         TEST_ALL.set(drained);
-        let out = meshes(name);
+        let out = meshes(name, 0);
         mesh_rest::TEST.set(None);
         TEST_ALL.set(false);
-        out
+        out.map(|(picture, all, lists)| {
+            assert_eq!(lists, 1, "{name}");
+            (picture, all)
+        })
     };
     let Some((picture, usual)) = run("meshes", "0", false) else { return };
     assert_eq!(picture, (0..64).map(|n| 0xff00_0000 | 10 * (n / 8 + 1)).collect::<Vec<u32>>());
@@ -1319,6 +1325,26 @@ fn a_mesh_pipeline_does_not_stay_behind_its_draws_with_the_switch() {
         assert_eq!(same, picture, "{name}");
         assert_eq!(seen(&all), (counts, vec![]), "{name}: {all:?}");
     }
+}
+
+/// A list that is long enough goes on in the next one, with a mesh pipeline that may stay and with one that may not, and the picture is the same.
+#[test]
+fn a_long_list_goes_on_in_the_next_one() {
+    for rests in ["0", "1"] {
+        mesh_rest::TEST.set(Some(rests));
+        let out = meshes("meshes-cut", 40);
+        mesh_rest::TEST.set(None);
+        let Some((picture, _, lists)) = out else { return };
+        assert_eq!(picture, (0..64).map(|n| 0xff00_0000 | 10 * (n / 8 + 1)).collect::<Vec<u32>>(), "{rests}");
+        assert!((4..=16).contains(&lists), "{rests}: {lists}");
+    }
+}
+
+#[test]
+fn lists_are_cut_on_intels_cards_alone() {
+    let by_itself = [None, Some(Intel::First), Some(Intel::Second), Some(Intel::Other)].map(|card| list_cut(None, card));
+    assert_eq!(by_itself, [(0, 0), (0, 256), (256, 256), (256, 256)]);
+    assert_eq!([list_cut(Some(0), Some(Intel::Second)), list_cut(Some(64), None)], [(0, 0), (64, 64)]);
 }
 
 /// The engine's objects of textures and buffers.
@@ -1912,3 +1938,23 @@ mod structures;
 mod estimate;
 #[path = "smooth_hook_tests.rs"]
 mod smooth;
+
+/// Where the converter sends an offset out of all bounds there are noughts too: the card copies them from there.
+#[test]
+fn what_nobody_bound_is_nought_wherever_a_program_looks() {
+    let Some(gpu) = Gpu::get() else { return };
+    let nothing = super::nothing(&gpu.device).expect("a buffer");
+    assert_eq!((nothing.bytes, nothing.va != 0), (REACH, true));
+    for at in [0, 0x0fff_fffc, 0x7fff_ffc0, 0xffff_fff0] {
+        assert_eq!(gpu.read_buffer(&nothing.resource, at, 16), [0; 16], "{at:#x}");
+    }
+    // Radeons have memory there, as in 3.2.0.
+    use crate::render::card::{Radeon, TEST_RADEON};
+    for kind in [Radeon::Rdna2, Radeon::Rdna3, Radeon::Later] {
+        TEST_RADEON.set(Some(kind));
+        let nothing = super::nothing(&gpu.device).expect("a buffer");
+        assert_eq!((nothing.bytes, nothing.cpu != 0), (NOTHING, true), "{kind:?}");
+    }
+    TEST_RADEON.set(None);
+    assert_eq!(gpu.complaints(), Vec::<String>::new());
+}

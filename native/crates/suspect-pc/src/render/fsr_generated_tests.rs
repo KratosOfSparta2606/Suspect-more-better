@@ -705,3 +705,25 @@ fn what_depth_and_movements_for_the_library_cost() {
         }
     }
 }
+
+/// What programs may write to is handed over as a copy with the same in it; the copy is made once, and what is plain already stays itself.
+#[test]
+fn what_programs_may_write_to_goes_over_as_a_plain_copy() {
+    let Some(gpu) = Gpu::get() else { return };
+    const SIZE: [u32; 2] = [64, 32];
+    let open = passes::texture(&gpu.device, SIZE, DXGI_FORMAT_R32_FLOAT).unwrap();
+    let all: Vec<u32> = (0..SIZE[0] * SIZE[1]).map(|n| (n as f32).to_bits()).collect();
+    fill(&gpu, &open, DXGI_FORMAT_R32_FLOAT, SIZE, &all);
+    let mut distances = Distances::default();
+    let mut given = Vec::new();
+    for _ in 0..2 {
+        gpu.run(|list| given.push(distances.plainly(&gpu.device, list, open.clone()).unwrap()));
+    }
+    // SAFETY: a plain question.
+    let flags = unsafe { given[0].GetDesc() }.Flags;
+    assert!(given[0] == given[1] && given[0] != open && !flags.contains(D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS));
+    gpu.run(|list| given.push(distances.plainly(&gpu.device, list, given[0].clone()).unwrap()));
+    assert!(given[2] == given[0]);
+    assert_eq!(words(&gpu, &given[0], DXGI_FORMAT_R32_FLOAT, SIZE), all);
+    assert_eq!(gpu.complaints(), Vec::<String>::new());
+}

@@ -150,6 +150,7 @@
 //   structure memory.
 
 #include "view_heap_layout.hlsli"
+#include "heap_counts.hlsli"
 
 static uint _291;
 
@@ -2930,7 +2931,7 @@ void comp_main()
                             uint _2987 = _2986 + shift_5_288;
                             uint _2993;
                             uint hslot_5_288 = min(slot_5_288, NULL_SLOT);
-                            RWByteAddressBuffer rwraw_5_288 = heap_RWByteAddressBuffer(hslot_5_288);
+                            HEAP_COUNTS_VIEW rwraw_5_288 = HEAP_COUNTS(heap_RWByteAddressBuffer, hslot_5_288);
                             rwraw_5_288.InterlockedAdd((_2987 >> 2u) * 4 + 0, 1u, _2993);
                         }
                         uint slot_5_320 = asuint(asfloat(table_lists.Load<uint>(((_96 + 320u) >> 5u) << 2u)));
@@ -2995,7 +2996,7 @@ void comp_main()
                                 // The title's stop (console 0x3c14 counts, 0x3c1c compares): the count reaching
                                 // 0xffffffff ends the walk; nothing after it reads the count.
                                 site4_count = site4_count + 1u;
-                                if (site4_count == 4294967295u)
+                                if (site4_count >= 65536u)
                                 {
                                     _3034.Abort();
                                     break;

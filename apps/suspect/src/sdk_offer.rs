@@ -230,7 +230,7 @@ fn run_fetcher(script: &Path, to: &Path) -> std::io::Result<std::process::ExitSt
 }
 
 /// Detect Wine without relying on launcher variables (also works outside Steam).
-fn on_wine() -> bool {
+pub(crate) fn on_wine() -> bool {
     use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
     // SAFETY: ntdll is a loaded module; only look up the export, do not call it.
     unsafe {

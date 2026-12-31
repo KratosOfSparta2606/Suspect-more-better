@@ -1750,6 +1750,19 @@ pub(super) mod gpu {
         shader.lds_meetings
     }
 
+    /// The barriers of a program that writes, reads and counts at one place of its group's memory, in a group of `threads`.
+    pub(in crate::emit) fn barriers_at_accesses(threads: u32) -> usize {
+        let mut words = vec![vop1(0x001, 5, 128)]; // v_mov_b32 v5, 0
+        words.extend(ds(0x0D, 5, 1, 0, 0));
+        words.extend(ds(0x36, 5, 0, 7, 0));
+        words.extend(OWN_ADD);
+        words.push(vop1(0x001, 0, vgpr(7)));
+        let was = lower::TEST_HOST_WAVE32.replace(Some(true));
+        let (_, ops) = super::super::shader::recording(|| build_cs_full(&words, false, [threads, 1, 1], true, false, 1, None, |_| {}));
+        lower::TEST_HOST_WAVE32.set(was);
+        ops.iter().filter(|o| *o == "barrier").count()
+    }
+
     /// Clears, a loop of atomics in a region not every lane enters, and a read of another
     /// thread's part behind it, as the program `by_hash::OWN_PART_LDS` names. By hand, the
     /// meetings asked for: before each of the two clears, before the loop's region and behind it,
@@ -1772,18 +1785,7 @@ pub(super) mod gpu {
     /// they meet there as before, and nothing is added.
     #[test]
     fn a_group_of_one_host_wave_fences_each_access_to_its_memory() {
-        let barriers = |on: bool, threads: u32| {
-            let mut words = vec![vop1(0x001, 5, 128)]; // v_mov_b32 v5, 0
-            words.extend(ds(0x0D, 5, 1, 0, 0));
-            words.extend(ds(0x36, 5, 0, 7, 0));
-            words.extend(OWN_ADD);
-            words.push(vop1(0x001, 0, vgpr(7)));
-            let was = lower::TEST_HOST_WAVE32.replace(Some(true));
-            let build = || build_cs_full(&words, false, [threads, 1, 1], true, false, 1, None, |_| {});
-            let (_, ops) = super::super::shader::recording(|| lower::with_fenced_lds(on, build));
-            lower::TEST_HOST_WAVE32.set(was);
-            ops.iter().filter(|o| *o == "barrier").count()
-        };
+        let barriers = |on: bool, threads: u32| lower::with_fenced_lds(on, || barriers_at_accesses(threads));
         assert_eq!([(true, 32), (true, 8), (false, 32), (false, 8)].map(|(on, threads)| barriers(on, threads)), [3, 3, 0, 0], "one host wave");
         assert_eq!(barriers(true, 64), barriers(false, 64), "two, which meet");
     }
@@ -3117,6 +3119,19 @@ pub(super) mod gpu {
         }
     }
 
+    /// An atomic of a table's buffer the title declares with a format is a typed one at the element, and no raw one is left.
+    #[test]
+    fn atomics_of_a_buffer_declared_with_a_format_are_typed_ones() {
+        for (op, name) in [(0x32, "atomicBinOp.i32"), (0x31, "atomicCompareExchange.i32")] {
+            for (declared, typed) in [(0, false), (1 << 1, false), (1, true)] {
+                let was = super::super::TYPED_UAVS.replace(declared);
+                let ops = atomic_ops(op, false);
+                super::super::TYPED_UAVS.set(was);
+                assert_eq!(ops.iter().filter(|o| *o == name).count(), 1, "{declared}: {ops:?}");
+                assert_eq!(ops.iter().any(|o| o == "handle 0x100a 0x105"), typed, "{declared}: {ops:?}");
+            }
+        }
+    }
     /// Atomics through the table's view while the program also reads that view by its format: where the caller asks for it, as through a view
     /// picked from the heap; elsewhere, and without such a read, raw alone.
     #[test]

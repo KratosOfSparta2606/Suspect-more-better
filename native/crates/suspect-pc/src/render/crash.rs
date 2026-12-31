@@ -280,9 +280,7 @@ fn known(device: &ID3D12Device) -> String {
     if on() {
         text += &lists_of(device);
     }
-    if !text.contains(COULD_NOT_READ)
-        && let Some(all) = ALL.get()
-    {
+    if let Some(all) = ALL.get() {
         let _ = write!(text, "; addresses of the card's: {}", all());
     }
     text
@@ -293,6 +291,16 @@ const COULD_NOT_READ: &str = "; it could not read ";
 /// An address as the device gives it. Intel's begin above bit 47, which is repeated above there, and the one its card could not read comes without that.
 fn whole(at: u64) -> u64 {
     if at >> 47 == 1 { at | 0xffff << 48 } else { at }
+}
+
+/// Where a thing begins whose read past all bounds ends at `at`. The converter takes an offset that is out of all bounds for the last there can be: 64 bytes
+/// less than 2 GiB behind the beginning of raw bytes, or the last of 2^27 texels. From a thing that begins on 64 KiB these all lie in the last 4 KiB before
+/// such a border, so another address has none. (From Xiaohu Native 4.1.2, GPL-3.0-or-later.)
+fn begins(at: u64) -> impl Iterator<Item = u64> {
+    /// Raw bytes and texels of 16 bytes; of 12, 8, 4, 2 and 1.
+    const REACH: [u64; 6] = [16 << 27, 12 << 27, 8 << 27, 4 << 27, 2 << 27, 1 << 27];
+    let border = (at | 0xfff) + 1;
+    REACH.into_iter().filter(move |_| border.is_multiple_of(64 << 10)).filter_map(move |reach| border.checked_sub(reach).filter(|&from| from != 0))
 }
 
 /// The address the card could not read, what is there now, and what was there and went lately.
@@ -308,6 +316,9 @@ fn fault(device: &ID3D12Device) -> String {
         let mut text = format!("{COULD_NOT_READ}{:#x}", found.PageFaultVA);
         if let Some(what) = WHERE.get().and_then(|says| says(found.PageFaultVA).or_else(|| says(whole(found.PageFaultVA)))) {
             let _ = write!(text, ": {what}");
+        }
+        for (from, what) in begins(whole(found.PageFaultVA)).filter_map(|from| Some((from, WHERE.get()?(from)?))) {
+            let _ = write!(text, "; or read past the end from {from:#x} on: {what}");
         }
         for (what, mut node) in [("there now", found.pHeadExistingAllocationNode), ("gone lately", found.pHeadRecentFreedAllocationNode)] {
             let mut all = Vec::new();
@@ -401,6 +412,13 @@ mod tests {
         for as_it_is in [0, 0x12_3456_7890, 0x7fff_ffff_ffff, 0xffff_8004_0403_0000] {
             assert_eq!(super::whole(as_it_is), as_it_is);
         }
+    }
+
+    /// The two addresses are of RX 9000 cards that were lost.
+    #[test]
+    fn a_read_past_all_bounds_says_where_it_began() {
+        assert_eq!([0x7_96c3_f000, 0x7_a67f_f000].map(|at| begins(at).next()), [Some(0x7_16c4_0000), Some(0x7_2680_0000)]);
+        assert_eq!((begins(0x7_96c3_e000).count(), begins(0x7_96c3_f000).count(), begins(0xffff).count()), (0, 6, 0));
     }
 
     #[test]

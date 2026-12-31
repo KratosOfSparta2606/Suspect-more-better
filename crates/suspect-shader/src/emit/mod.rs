@@ -102,6 +102,9 @@ mod bitcode;
 /// Typed buffer accesses run on the host GPU (normalized codes, d16 data).
 #[cfg(test)]
 mod buffer_tests;
+/// What only one maker's cards are given, on programs of our own.
+#[cfg(test)]
+mod cards_tests;
 pub(crate) mod by_hash;
 pub use by_hash::{code_key, rules_for};
 pub mod sites;
@@ -144,7 +147,7 @@ pub use lower::reflection_color::raw_reflection_for;
 pub use rect::rect_list_gs;
 pub use shader::{
     BYTES_IN_HEAP, CONSTANTS_IN_HEAP, CONSTANTS_REACH, GLASS_SMUDGE_FULL_BIT, GLASS_SMUDGE_SLOT_MASK, MEMORY_FAULTS,
-    MEMORY_PAGES, ROOTED_CBV, TABLED_SRV, WHOLE_LIST, LIST_LEAD, LISTED_SHIFT, LISTED_SLOT, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SHIFT_STRUCTURE, SLOT_SHIFTS, SLOT_STRIDES,
+    MEMORY_PAGES, RAIN, ROOTED_CBV, TABLED_SRV, WHOLE_LIST, LIST_LEAD, LISTED_SHIFT, LISTED_SLOT, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SHIFT_STRUCTURE, SLOT_SHIFTS, SLOT_STRIDES,
     SLOT_STRIDES_COUNT, SLOT_TABLES, USER_DATA_SPACE, USER_GLASS_SMUDGE_UAV, USER_GROUP_BASE, USER_MEMORY_BASE,
 USER_FRAMES, USER_STRANDS, USER_QUAD_MASK, USER_REFLECTION_FRAME, USER_REFLECTION_RESOLVE, USER_POSTFX_STRIPS, USER_RAW_SHIFTS, USER_ZERO,
     USER_VIEW_ADDRESS, USER_VIEW_BIAS, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS, heap_view_slot, set_view_heap_limit, set_view_title_limit, view_heap_limit, view_title_limit,
@@ -394,11 +397,13 @@ pub enum Radeon {
     /// The same with every lane going on past a kill, as on the later ones: on trial.
     Rdna2GoingOn,
     Later,
+    /// The same with Mesa's driver, under Wine: every lane goes on past a kill in panes of glass too ([`LEAVE_AT_THE_KILL`]).
+    LaterGoingOn,
 }
 
 impl Radeon {
     pub(crate) fn is_rdna2(self) -> bool {
-        self != Self::Later
+        matches!(self, Self::Rdna2 | Self::Rdna2GoingOn)
     }
 }
 
@@ -421,6 +426,7 @@ pub fn set_radeon(card: Option<Radeon>) {
         Some(Radeon::Rdna2) => 1,
         Some(Radeon::Later) => 2,
         Some(Radeon::Rdna2GoingOn) => 3,
+        Some(Radeon::LaterGoingOn) => 4,
     };
     RADEON.store(word, std::sync::atomic::Ordering::Relaxed);
 }
@@ -440,8 +446,75 @@ pub(crate) fn radeon() -> Option<Radeon> {
         0 => None,
         1 => Some(Radeon::Rdna2),
         3 => Some(Radeon::Rdna2GoingOn),
+        4 => Some(Radeon::LaterGoingOn),
         _ => Some(Radeon::Later),
     }
+}
+
+static INTEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// For the programs of the native renderer's pack on an Intel card with Intel's own driver, in this process: what that driver's compiler is
+/// spared.
+///
+/// * no lane asks its quad whether to go on past a kill ([`kills`]): the compiler read a null pointer over that form, which ends the process;
+/// * bytes that a `v_perm_b32` puts together from several distances are taken one by one (`lower/perm.rs`, `bytes_apart`): it made a wrong byte
+///   swap of the shifts and masks of the whole word on the B series, the low byte twice;
+/// * a fence of the group's memory goes before each access to it in a compute program whose console wave is one of the host's (`lower.rs`,
+///   `Lower::inst`): the console runs a wave's lanes in step, so that one reads what another stored by the instruction before; the host promises no
+///   such thing, and the compiler moved the read ahead: tiles of 8 x 8 shadows lit or dark at random;
+/// * an atomic of a buffer the title declares with a format (`RWBuffer<uint>`) is a typed one, as the view is ([`TYPED_UAVS`]). A raw one through a
+///   typed view is not defined, and an Arc B580 reaches the first quarter of it alone: a cluster's number is a column's place first, so no lamp
+///   lit what is right of the left quarter of the screen.
+///
+/// After OreoFR (Mandy), GPL-3.0-or-later. Every other card's programs stay as they are.
+pub fn set_intel(on: bool) {
+    INTEL.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Whether the card is one of Intel's on this thread, over [`set_intel`] (tests).
+    pub(crate) static TEST_INTEL: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+thread_local! {
+    /// The unordered buffers the program in hand declares with a format, a bit for each register: on an Intel card alone ([`set_intel`]).
+    pub(crate) static TYPED_UAVS: std::cell::Cell<u128> = const { std::cell::Cell::new(0) };
+}
+
+/// The registers of the unordered buffers with a format in `psv` (a container's `PSV0`), a bit each, without those a buffer that has none has too in
+/// another space. (After OreoFR (Mandy), GPL-3.0-or-later.)
+fn typed_buffers(psv: &[u8]) -> Option<u128> {
+    /// `PSVResourceType::UAVTyped`; behind it are the raw and the structured ones.
+    const TYPED: u32 = 6;
+    /// DXIL's kind of a typed buffer.
+    const BUFFER: u32 = 10;
+    let word = |at: usize| crate::dxbc::u32_at(psv, at).ok();
+    let list = 4 + word(0)? as usize;
+    let (count, size) = (word(list)? as usize, word(list + 4)? as usize);
+    if size < 24 {
+        // (Before its second version it does not say the kinds.)
+        return None;
+    }
+    let (mut typed, mut other) = (0u128, 0u128);
+    for at in (0..count).map(|i| list + 8 + i * size) {
+        let [resource, low, high, kind] = [word(at)?, word(at + 8)?, word(at + 12)?, word(at + 16)?];
+        let registers = (low..=high.min(u128::BITS - 1)).fold(0, |all, register| all | 1 << register);
+        match resource {
+            TYPED if kind == BUFFER => typed |= registers,
+            7..=9 => other |= registers,
+            _ => {}
+        }
+    }
+    Some(typed & !other)
+}
+
+pub fn intel() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_INTEL.get() {
+        return on;
+    }
+    INTEL.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// What [`set_radeon_tries`] can ask for: a loop's count of iterations stands in the test the loop is left by (`lower::guard_exits`).
@@ -1065,18 +1138,18 @@ pub fn differs_by_diagnostics(container: &[u8]) -> bool {
 /// On an AMD card ([`set_radeon`]) no lane asks its quad: with that form its driver lost the card seconds into the world. Every lane goes on
 /// past the kill there and is left out where the program writes, so its neighbours keep what they sample with; on RX 6000 cards
 /// the killed ones leave at the kill unless the player asks otherwise ([`Radeon::Rdna2GoingOn`]): their neighbours then read textures at a wrong
-/// level, thin stepped lines above trees. So do those of one program ([`TEXTURED_EIGHT`]) on the later ones.
+/// level, thin stepped lines above trees. So do those of a few programs ([`LEAVE_AT_THE_KILL`]) on the later ones. For Intel's: [`kills`].
 fn translate_built(c: &Container, native: &NativeProgram, p: &ir::Program) -> Result<HostShader, ShaderError> {
     FELL_BACK.with(|f| f.set(None));
     if native.stage != HwStage::Ps {
         // Whole-quad mode is a pixel program's: no other stage has a kill that goes on.
         return structure::without_live_quads(|| translate_structured(c, native, p));
     }
-    let translated = || match radeon() {
-        Some(Radeon::Rdna2) => structure::without_live_quads(|| translate_structured(c, native, p)),
-        Some(Radeon::Later | Radeon::Rdna2GoingOn) if by_hash::hash(c) == TEXTURED_EIGHT => structure::without_live_quads(|| translate_structured(c, native, p)),
-        Some(Radeon::Later | Radeon::Rdna2GoingOn) => lower::with_kills_going_on(|| translate_structured(c, native, p)),
-        None => translate_structured(c, native, p),
+    let one = || translate_structured(c, native, p);
+    let translated = || match kills(by_hash::hash(c), p) {
+        Kills::Leave => structure::without_live_quads(one),
+        Kills::GoOn => lower::with_kills_going_on(one),
+        Kills::AskTheirQuad => one(),
     };
     match translated() {
         Err(e) if !structure::live_quad_sources(p).is_empty() => {
@@ -1087,8 +1160,49 @@ fn translate_built(c: &Container, native: &NativeProgram, p: &ir::Program) -> Re
     }
 }
 
-/// Lost AMD's later cards with its killed lanes going on, in VODKA.
-const TEXTURED_EIGHT: u64 = 0xc5d4_ff74_b695_d1f2;
+/// What a pixel program's killed lanes do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kills {
+    /// They go on where a lane of their quad lives, as on the console: they ask at the kill.
+    AskTheirQuad,
+    /// They leave at the kill.
+    Leave,
+    /// All go on, and the export discards them.
+    GoOn,
+}
+
+/// What the killed lanes of program `hash`, `p`, do on this card ([`translate_built`]).
+///
+/// On an Intel card ([`set_intel`]) none asks, so they leave at the kill, but for the programs that read their quad behind one
+/// ([`lower::reads_quad_behind_a_kill`]): a lane that left has nothing to give its quad, and glass, which adds up what its quad's four lanes took of
+/// the light grid, showed bright points of every colour that changed with each frame. In those all go on. (After OreoFR (Mandy), GPL-3.0-or-later.)
+fn kills(hash: u64, p: &ir::Program) -> Kills {
+    match radeon() {
+        Some(Radeon::Rdna2) => Kills::Leave,
+        Some(Radeon::LaterGoingOn) if LEAVE_AT_THE_KILL[1..].contains(&hash) => Kills::GoOn,
+        Some(_) if LEAVE_AT_THE_KILL.contains(&hash) => Kills::Leave,
+        Some(_) => Kills::GoOn,
+        None if !intel() => Kills::AskTheirQuad,
+        None if lower::reads_quad_behind_a_kill(p) => Kills::GoOn,
+        None => Kills::Leave,
+    }
+}
+
+/// Pixel programs, most of them of glass, over which AMD's later cards were lost while their killed lanes went on.
+/// That was AMD's own driver. With Mesa's, a lane of glass that has left gives its neighbours numbers that are none, and the panes of windows, doors and
+/// signs sparkle in green and red: there all but the first of these go on ([`Radeon::LaterGoingOn`]; found and measured by Michael on an RX 9070).
+pub const LEAVE_AT_THE_KILL: [u64; 7] = [
+    // Eight textures, in VODKA.
+    0xc5d4_ff74_b695_d1f2,
+    // From Xiaohu Native 4.1.2 by larpxiaohu (GPL-3.0-or-later). An RX 9070 XT was lost over the first, and the second is of its kind; two RX 7600 XT
+    // stopped in the third, indoors and in a garage; the rest are named in lost cards' reports of its classic engine.
+    0xb375_6505_5f2f_7d3b,
+    0x35df_f737_5942_8365,
+    0x1af4_a50c_7fb4_0c97,
+    0x43fc_2af1_f709_20f1,
+    0x59b1_ba49_4f18_c894,
+    0xc10e_7d95_d826_6d2a,
+];
 
 thread_local! {
     /// Why the last [`translate_built`] on this thread left its killed lanes leaving at the
@@ -1712,6 +1826,7 @@ fn emit_program(
     io: &io::Io,
     res: &resource::Resources,
 ) -> Result<(HostShader, Option<u32>), ShaderError> {
+    TYPED_UAVS.set(c.part(FourCC::PSV0).filter(|_| intel()).and_then(|psv| typed_buffers(psv.data)).unwrap_or(0));
     let sig = |fourcc| -> Result<Vec<container::SigElement>, ShaderError> {
         match c.part(fourcc) {
             Some(part) => signature(part.data),

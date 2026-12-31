@@ -866,6 +866,8 @@ pub(super) const STARTS: &[Start] = &[
     Start { key: "rr_raw", store: Store::Menu, values: OFF_ON, first: Some("SUSPECT_NATIVE_RR_RAW") },
     // What water mirrors gathered from its rays (`crate::render::smooth`): off by default, at once.
     Start { key: "water_filter", store: Store::Menu, values: OFF_ON, first: Some("SUSPECT_NATIVE_WATER_FILTER") },
+    // Hair of finer strands with DLSS (`crate::render::hair`): on by default, at once.
+    Start { key: "fine_hair", store: Store::Menu, values: ON_OFF, first: Some("SUSPECT_NATIVE_PC_RENDER_HAIR") },
     Start {
         key: "weather",
         store: Store::Menu,

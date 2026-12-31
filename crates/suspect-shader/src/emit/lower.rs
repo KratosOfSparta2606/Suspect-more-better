@@ -3260,6 +3260,44 @@ pub(super) fn lane_reads(p: &Program, stage: HwStage, wave64: bool) -> [usize; 3
     n
 }
 
+/// Whether the title declares the buffer `used` of a table with a format, and its atomics are typed ones for it ([`super::set_intel`]).
+fn counts_by_format(used: &UsedResource) -> bool {
+    (used.kind, used.root, used.dwords) == (ResourceType::Uav, RootType::Table, 4)
+        && used.lower_bound < u128::BITS
+        && super::TYPED_UAVS.get() >> used.lower_bound & 1 == 1
+}
+
+/// Whether a pixel program reads its quad (`ds_swizzle` and DPP quad permutations) where a kill whose lanes go on with their quad
+/// ([`crate::structure::live_quad_sources`]) may lie before it. (After OreoFR (Mandy), GPL-3.0-or-later.)
+pub(super) fn reads_quad_behind_a_kill(p: &Program) -> bool {
+    let live = crate::structure::live_quad_sources(p);
+    let kill = |i: &Inst| i.write(Reg::Scc).is_some() && i.writes.iter().any(|&(r, v)| matches!(r, Reg::S(_)) && live.contains(&v));
+    let read = |i: &Inst| match &i.fields {
+        Fields::Ds { offset0, offset1, .. } => i.name() == "ds_swizzle_b32" && quad_swizzle(u32::from(*offset0) | u32::from(*offset1) << 8),
+        Fields::Valu(v) => matches!(v.dpp, Some(Dpp::Row { ctrl: 0..=0xFF, .. })),
+        _ => false,
+    };
+    let mut seen = vec![false; p.blocks.len()];
+    let mut work = Vec::new();
+    for b in &p.blocks {
+        let Some(at) = b.insts.iter().position(kill) else { continue };
+        if b.insts[at..].iter().any(read) {
+            return true;
+        }
+        work.extend(b.exit.successors());
+    }
+    while let Some(b) = work.pop() {
+        if std::mem::replace(&mut seen[b], true) {
+            continue;
+        }
+        if p.blocks[b].insts.iter().any(read) {
+            return true;
+        }
+        work.extend(p.blocks[b].exit.successors());
+    }
+    false
+}
+
 /// Whether the host's widest wave has 64 lanes (AMD): a console wave64 program then runs one
 /// console wave to one host wave, and none of the forms for two host waves apply.
 pub fn host_uses_wave64() -> bool {
@@ -8824,7 +8862,9 @@ impl<'a> Lower<'a> {
             self.lds_counts[usize::from(left)] += 1;
             lds_barrier = !left;
         }
-        let fence = !lds_barrier && FENCED_LDS.get() && matches!(lds_use(inst), LdsUse::Read | LdsUse::Write);
+        // (On an Intel card in every compute program, but where the halves of a wave meet around their accesses: `super::set_intel`.)
+        let fenced = FENCED_LDS.get() || super::intel() && !self.split_lds && self.x.native.stage == HwStage::Cs && self.s.lds_dwords > 0;
+        let fence = !lds_barrier && fenced && matches!(lds_use(inst), LdsUse::Read | LdsUse::Write);
         if live.is_none() || lds_barrier || fence {
             self.close_span();
         }
@@ -16414,6 +16454,12 @@ impl<'a> Lower<'a> {
             };
             let at = self.begin_guarded(guard);
             let r = match typed_view {
+                _ if used.is_some_and(counts_by_format) => {
+                    let two = self.s.m.i32(2);
+                    let element = self.s.m.bin(self.cur, Bin::LShr, off, two);
+                    let typed = self.handle(site, src, false, (10 | 0x1000, 0x105))?;
+                    self.buffer_atomic(op, typed, [element, iu, iu], &vals)
+                }
                 None => self.buffer_atomic(op, h, coords, &vals),
                 Some((typed, signed, element)) => {
                     let [on_typed, on_uint, on_sint, on_raw, join] = [(); 5].map(|()| self.s.m.new_block());

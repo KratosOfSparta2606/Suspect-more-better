@@ -181,12 +181,28 @@ struct Distances {
     /// Those programs on their way: a driver may take half a second for them the first time, and the window does not wait.
     making: Option<JoinHandle<Result<[Pass; 4], String>>>,
     ours: Vec<([u32; 2], Ours)>,
+    /// Copies of what is handed over, by size and format ([`Self::plainly`]).
+    plain: Vec<([u32; 2], DXGI_FORMAT, ID3D12Resource)>,
     /// What the last frame left its light in: textures of which size, the part of them it used, and which of the two.
     left: Option<([u32; 2], [u32; 2], usize)>,
     /// Neither is to be had.
     broken: bool,
     /// The depth is, but the movements stay the engine's.
     without_shadows: bool,
+}
+
+/// `SUSPECT_NATIVE_FSR_FG_REMADE`, for players to compare where shadows or cars flicker in generated frames. `0`: the library gets each frame's depth and
+/// movements as the engine has them; `plain`: what is made of them ([`Distances`]) in textures no program may write to.
+fn remade(word: &str) -> bool {
+    static SAID: OnceLock<String> = OnceLock::new();
+    let said = SAID.get_or_init(|| {
+        let said = std::env::var("SUSPECT_NATIVE_FSR_FG_REMADE").unwrap_or_default().trim().to_owned();
+        if !said.is_empty() {
+            tracing::info!("frame generation: SUSPECT_NATIVE_FSR_FG_REMADE={said}");
+        }
+        said
+    });
+    said == word
 }
 
 /// The textures for shadows, of which a frame uses a part.
@@ -341,7 +357,33 @@ impl Distances {
         for read in [depth, own, picture] {
             passes::turn(list, read.0, Is::Read, Is::Home);
         }
-        Ok(words.map(|_| [was.clone(), vectors.0.clone()]))
+        let Some([was, vectors]) = words.map(|_| [was.clone(), vectors.0.clone()]) else { return Ok(None) };
+        Ok(Some(if remade("plain") { [self.plainly(device, list, was)?, self.plainly(device, list, vectors)?] } else { [was, vectors] }))
+    }
+
+    /// The texture, or where programs may write to it a copy of it to which none may, as the library makes a worse frame of a picture they may write to. At
+    /// home, before it and behind it. (Seen by larpxiaohu, Xiaohu Launcher 4.1.2, GPL-3.0-or-later.)
+    fn plainly(&mut self, device: &ID3D12Device, list: &ID3D12GraphicsCommandList7, texture: ID3D12Resource) -> Result<ID3D12Resource, String> {
+        // SAFETY: a plain question.
+        let desc = unsafe { texture.GetDesc() };
+        if !desc.Flags.contains(D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) {
+            return Ok(texture);
+        }
+        let (size, format) = ([desc.Width as u32, desc.Height], desc.Format);
+        if !self.plain.iter().any(|(s, f, _)| (*s, *f) == (size, format)) {
+            self.plain.push((size, format, generate::texture(device, &generate::plain(size, format, D3D12_RESOURCE_FLAG_NONE))?));
+        }
+        let copy = self.plain.iter().find(|(s, f, _)| (*s, *f) == (size, format)).ok_or("no texture for it")?.2.clone();
+        let (home, from, to) = (D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+        // SAFETY: the caller's open list; two textures alike, both at home, which live as long as this does.
+        unsafe {
+            old(list, &[&texture], home, from);
+            old(list, &[&copy], home, to);
+            list.CopyResource(&copy, &texture);
+            old(list, &[&texture], from, home);
+            old(list, &[&copy], to, home);
+        }
+        Ok(copy)
     }
 }
 
@@ -470,7 +512,7 @@ impl Generation {
     fn distances(&self, list: &ID3D12GraphicsCommandList7, work: &Work) -> Option<[ID3D12Resource; 2]> {
         let (said, copies) = (&work.inputs.said, &work.inputs.copies);
         let mut distances = self.distances.lock().unwrap_or_else(|e| e.into_inner());
-        if distances.broken {
+        if distances.broken || remade("0") {
             return None;
         }
         let words = work.earlier.filter(|_| !work.reset).and_then(|earlier| distance_words(said, work.view, earlier));

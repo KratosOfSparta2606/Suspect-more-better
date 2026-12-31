@@ -1,4 +1,4 @@
-//! Mesh draws of a program one after another: `SUSPECT_NATIVE_PC_RENDER_DRAIN=<programs>[:n]`, off by default but on Intel's cards (`docs/PC_RENDER.md`, the switches).
+//! Mesh draws of a program one after another: `SUSPECT_NATIVE_PC_RENDER_DRAIN=<programs>[:n]`, off by default (`docs/PC_RENDER.md`, the switches).
 //!
 //! An RX 7900 XT hung in a run of hundreds of small mesh draws (the overhead cables), at no address it could not read. With the switch at most `n`
 //! draws (1 if it does not say) of the programs it names are under way at once: a barrier before the next one waits for the mesh and the pixel programs
@@ -34,13 +34,9 @@ fn asked(value: &str) -> Option<Asked> {
     Some(Asked { programs: programs?, most })
 }
 
-/// The switch's word, or `all` without one on Intel's cards: an Arc B580 stopped twice in a run of such draws.
-fn wanted(set: Option<String>, intel: bool) -> Option<String> {
-    set.or_else(|| intel.then(|| "all".to_owned())).filter(|v| !matches!(v.trim(), "" | "0"))
-}
-
 static ASKED: LazyLock<Option<Asked>> = LazyLock::new(|| {
-    let value = wanted(std::env::var("SUSPECT_NATIVE_PC_RENDER_DRAIN").ok(), super::card::is_intel())?;
+    // (An Arc B580 stopped with it as without: what helps such cards is [`super::recorder`]'s `list_cut`.)
+    let value = std::env::var("SUSPECT_NATIVE_PC_RENDER_DRAIN").ok().filter(|v| !matches!(v.trim(), "" | "0"))?;
     let asked = asked(&value);
     match &asked {
         Some(a) if a.programs.is_empty() => tracing::info!("PC renderer: at most {} mesh draws of a program under way at once (SUSPECT_NATIVE_PC_RENDER_DRAIN)", a.most),
@@ -122,13 +118,6 @@ mod tests {
         for wrong in ["on", "38ad582f523fd7c", "38ad582f523fd7cf:0", "38ad582f523fd7cf:x", "38ad582f523fd7cf,", ":2"] {
             assert_eq!(asked(wrong), None, "{wrong}");
         }
-    }
-
-    #[test]
-    fn intels_cards_wait_unless_told_otherwise() {
-        let set = |v: &str| Some(v.to_owned());
-        assert_eq!((wanted(None, true), wanted(None, false)), (set("all"), None));
-        assert_eq!((wanted(set("0"), true), wanted(set("all:8"), true)), (None, set("all:8")));
     }
 
     #[test]

@@ -281,6 +281,7 @@ fn read(device: &ID3D12Device, queue: &ID3D12CommandQueue, signature: &ID3D12Roo
         // (Without an event the call itself waits.)
         fence.SetEventOnCompletion(1, Default::default()).map_err(err(what))?;
         device.GetDeviceRemovedReason().map_err(err(what))?;
+        super::card::through_with((allocator, l));
         back.Map(0, None, Some(&mut at)).map_err(err(what))?;
         let read = at.cast::<[f32; 27]>().read_unaligned();
         back.Unmap(0, None);

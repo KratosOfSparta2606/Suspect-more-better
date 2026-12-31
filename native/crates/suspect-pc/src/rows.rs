@@ -55,6 +55,7 @@ pub static ROWS: &[Row] = &[
     now("cores", "SUSPECT_NATIVE_CORES", &["free", "ccd"]),
     now("fog_filter", "SUSPECT_NATIVE_FOG_FILTER", &["0", "1"]),
     now("water_filter", "SUSPECT_NATIVE_WATER_FILTER", &["0", "1"]),
+    now("fine_hair", "SUSPECT_NATIVE_PC_RENDER_HAIR", &["1", "0"]),
     always("rebar", "The game writes straight into the card's memory. The renderer needs that and has no other way."),
     always("wc_no_back", "Only the few pictures the game itself reads are copied back."),
     always("inplace_view", "The card reads the game's memory where it is; nothing is copied for it first."),
@@ -137,6 +138,7 @@ pub fn set(key: &str, value: &str) -> bool {
         "cores" => cores::keep(value == "ccd"),
         "fog_filter" => render::smooth::ask_fog(on),
         "water_filter" => render::smooth::ask_water(on),
+        "fine_hair" => render::hair::ask(on),
         "audio_heap_lock" => suspect_sound::stays(on),
         "skip_title_asserts" => {
             let Some(&(base, bytes)) = TITLE.get() else { return false };

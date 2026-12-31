@@ -1,21 +1,23 @@
-//! With `SUSPECT_NATIVE_MESH_REST=1` no mesh pipeline stays in place behind its draws: a trial for Intel's cards, off by itself.
+//! No mesh pipeline stays in place behind its draws, by itself on Intel's cards alone (`SUSPECT_NATIVE_MESH_REST`: `0` or `1`).
 //!
 //! An Arc B580 stopped (`DXGI_ERROR_DEVICE_HUNG`) where a mesh pipeline was still in place while copies, clears, dispatches, barriers or the end of
 //! the list were recorded behind it. So a plain pipeline, a vertex program of ours that nothing is ever drawn with, takes its place before any of
 //! those, and the mesh pipeline comes back before its next draw, behind that draw's barriers: the layouts', and those that have draws wait for each
-//! other ([`super::super::drain`], [`super::super::spared`]). Mesh draws in a row with nothing between them keep theirs. The picture is the same. Without
-//! the switch there is no plain pipeline, and every list is as it was.
+//! other ([`super::super::drain`], [`super::super::spared`]). Mesh draws in a row with nothing between them keep theirs. The picture is the same. On
+//! other cards there is no plain pipeline, and every list is as it was.
 //!
-//! Off because of what it costs beside [`super::super::drain`], which on Intel's cards has every mesh draw wait and so leaves none of them in a row: each
-//! puts both pipelines in place. On Intel's driver 76 mesh draws with the plain pipeline behind them filled the first 64 KiB of a list's memory (of
-//! dispatches 264 did not; measured by OreoFR), and behind those 64 KiB a B580's driver goes wrong too. Nothing here ends a list before that.
+//! It takes room in a list: [`super::list_cut`] ends lists in time.
 //!
 //! After OreoFR (Mandy), GPL-3.0-or-later.
 use super::super::desc::Stage;
 use super::*;
 
 fn wanted(said: Option<&str>) -> bool {
-    said.map(str::trim) == Some("1")
+    match said.map(str::trim) {
+        Some("0") => false,
+        Some("1") => true,
+        _ => super::super::card::is_intel(),
+    }
 }
 
 #[cfg(test)]
@@ -35,7 +37,7 @@ pub(super) fn pipeline(device: &ID3D12Device) -> Option<ID3D12PipelineState> {
     }
     match super::super::screen::draws_nothing(device) {
         Ok(made) => {
-            tracing::info!("PC renderer: no mesh pipeline stays in place behind its draws (SUSPECT_NATIVE_MESH_REST=1)");
+            tracing::info!("PC renderer: no mesh pipeline stays in place behind its draws (SUSPECT_NATIVE_MESH_REST=0: they do)");
             Some(made)
         }
         Err(why) => {
@@ -72,6 +74,7 @@ impl Recorder {
             && self.state != state.as_raw() as usize
         {
             (self.state, self.mesh) = (state.as_raw() as usize, true);
+            self.units += MESH - DRAW;
             made.set(list);
         }
     }
@@ -82,7 +85,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn it_is_there_only_if_asked_for() {
-        assert_eq!([None, Some(""), Some("0"), Some(" 1 ")].map(wanted), [false, false, false, true]);
+    fn it_is_there_on_intels_cards_or_if_asked_for() {
+        use super::super::super::card::{Intel, TEST_INTEL};
+        let said = || [None, Some(""), Some("0"), Some(" 1 ")].map(wanted);
+        assert_eq!(said(), [false, false, false, true]);
+        TEST_INTEL.set(Some(Intel::Second));
+        assert_eq!(said(), [true, true, false, true]);
+        TEST_INTEL.set(None);
     }
 }

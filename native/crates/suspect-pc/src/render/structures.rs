@@ -111,7 +111,8 @@ impl Recorder {
             }
             self.barriers();
             let r = self.shared();
-            let list = self.list();
+            let mut list = self.list();
+            let mut empty = Vec::new();
             self.mark(clock::STRUCTURES, || "structures for rays".into());
             self.tracker.memory();
             self.tracker.emit(&list);
@@ -122,17 +123,24 @@ impl Recorder {
                 };
                 if source.flags & ALLOW_COMPACTION == 0 || source.small {
                     r.why("a structure to be made smaller that was not built for it");
-                    self.structures(&[Job { of: Inputs::of_nothing(rays::BOTTOM), to, again: false, size_to: 0, of_file: false }]);
+                    empty.push(to);
                     continue;
                 }
                 debug_assert!(room != 0);
                 list.CopyRaytracingAccelerationStructure(to, from, D3D12_RAYTRACING_ACCELERATION_STRUCTURE_COPY_MODE_COMPACT);
                 r.rays.made_small(from, to);
                 r.rays.counts.made_small.fetch_add(1, Relaxed);
+                if let Err(why) = self.grows(&mut list, BUILD) {
+                    return r.why(&why);
+                }
             }
             rays::barrier(&list);
             self.tracker.memory();
             self.worked = true;
+            // (Behind all of the above: work of its own may end this list for the next, where long ones are cut.)
+            for to in empty {
+                self.structures(&[Job { of: Inputs::of_nothing(rays::BOTTOM), to, again: false, size_to: 0, of_file: false }]);
+            }
         }
     }
 
@@ -241,8 +249,8 @@ impl Recorder {
         }
     }
 
-    /// The card's address of bytes of the engine's (0: they are nowhere).
-    fn on_card(&self, address: u64, len: u64) -> u64 {
+    /// The card's address of bytes of the engine's (0: they are nowhere). `unread`: so many of the last of them no builder looks at.
+    fn on_card(&self, address: u64, len: u64, unread: u64) -> u64 {
         let space = &self.shared().space;
         let address = space.title_address(address);
         if address != 0 && (!space.backed(address, len) || space.is_copy(address, len)) && pieces::around(address as usize).is_none() {
@@ -253,6 +261,12 @@ impl Recorder {
             }
         } else {
             self.reach("a ray structure's input", address, len);
+        }
+        // (Bytes in two pieces of the title's memory cannot be shown, and the first piece may be there already: the builder would read on behind its end. From
+        // Xiaohu Native 4.1.2, GPL-3.0-or-later, who has it on RX 9000 alone: Radeons go as in 3.2.0.)
+        if address != 0 && card::radeon().is_none() && len - unread > space.room(address) {
+            self.shared().why_of("a ray structure's input goes past what the card is shown", || format!("{len} bytes at {address:#x}, {} there", space.room(address)));
+            return 0;
         }
         space.va(address)
     }
@@ -284,17 +298,17 @@ impl Recorder {
         let notes = sizes[if again { 2 } else { 1 }].max(256).next_multiple_of(256);
 
         // Where everything is, before anything is written down of it.
-        let instances = if top { self.on_card(job.of.at, 64 * u64::from(job.of.count)) } else { 0 };
+        let instances = if top { self.on_card(job.of.at, 64 * u64::from(job.of.count), 0) } else { 0 };
         if top && job.of.count != 0 && instances == 0 {
             return Err("a structure whose instances are nowhere".into());
         }
         let mut places = Vec::with_capacity(geometries.len());
         for g in &geometries {
             let [numbers, corners] = g.bytes();
-            let numbers_at = if g.counts().0 != 0 { self.on_card(g.numbers_at(), numbers) } else { 0 };
+            let numbers_at = if g.counts().0 != 0 { self.on_card(g.numbers_at(), numbers, 0) } else { 0 };
             // (What says how to read small corners lies in front of them.)
             let head = if g.small() { SMALL_HEAD } else { 0 };
-            let corners_at = match if corners != 0 { self.on_card(g.corners_at() - head, head + corners) } else { 0 } {
+            let corners_at = match if corners != 0 { self.on_card(g.corners_at() - head, head + corners, g.behind_the_last()) } else { 0 } {
                 0 => 0,
                 at => at + head,
             };
@@ -453,6 +467,36 @@ impl Recorder {
         Ok(())
     }
 
+    /// Records runs of our programs over triangles. An error: nothing more may be recorded ([`Recorder::grows`]).
+    unsafe fn unpack_runs(&mut self, list: &mut ID3D12GraphicsCommandList7, runs: &[Run]) -> Result<(), String> {
+        let r = self.shared();
+        let mut last = None;
+        for step in runs {
+            // SAFETY: the caller's list; buffers that live as long as it runs; programs of ours, whose root signature has these parameters.
+            unsafe {
+                if last.is_none() {
+                    list.SetComputeRootSignature(&r.rays.signature);
+                    self.state = 0;
+                    self.sets[1] = Set::default();
+                }
+                if last != Some(step.step) {
+                    last = Some(step.step);
+                    list.SetPipelineState(r.rays.program(step.step));
+                }
+                list.SetComputeRoot32BitConstants(0, step.words.len() as u32, step.words.as_ptr().cast(), 0);
+                list.SetComputeRootShaderResourceView(1, step.from[0]);
+                list.SetComputeRootShaderResourceView(2, step.from[1]);
+                list.SetComputeRootUnorderedAccessView(3, step.to);
+                list.SetComputeRootUnorderedAccessView(4, if step.beside != 0 { step.beside } else { step.to });
+                list.Dispatch(step.groups, 1, 1);
+                if self.grows(list, DRAW)? {
+                    last = None;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Records everything of a batch.
     unsafe fn finish(&mut self, batch: &mut Batch) {
         let mut batch = std::mem::take(batch);
@@ -463,41 +507,25 @@ impl Recorder {
             return;
         }
         let r = self.shared();
-        let list = self.list();
+        let mut list = self.list();
         self.mark(clock::STRUCTURES, || "structures for rays".into());
         self.tracker.memory();
         self.tracker.emit(&list);
         // SAFETY: the caller's list; buffers that live as long as it runs; programs of ours, whose root signature has these parameters.
         unsafe {
-            let run = |runs: &[Run]| {
-                let mut last = None;
-                for step in runs {
-                    if last != Some(step.step) {
-                        last = Some(step.step);
-                        list.SetPipelineState(r.rays.program(step.step));
-                    }
-                    list.SetComputeRoot32BitConstants(0, step.words.len() as u32, step.words.as_ptr().cast(), 0);
-                    list.SetComputeRootShaderResourceView(1, step.from[0]);
-                    list.SetComputeRootShaderResourceView(2, step.from[1]);
-                    list.SetComputeRootUnorderedAccessView(3, step.to);
-                    list.SetComputeRootUnorderedAccessView(4, if step.beside != 0 { step.beside } else { step.to });
-                    list.Dispatch(step.groups, 1, 1);
-                }
-            };
-            if !batch.unpacking.is_empty() || !batch.beside.is_empty() {
-                list.SetComputeRootSignature(&r.rays.signature);
-                self.state = 0;
-                self.sets[1] = Set::default();
-            }
             if !batch.unpacking.is_empty() {
                 // (One geometry's triangles and corners after the other's, another program for nearly every run. None waits for another, and each writes
                 // a place of its own.)
                 batch.unpacking.sort_by_key(|r| r.step as u8);
-                run(&batch.unpacking);
+                if let Err(why) = self.unpack_runs(&mut list, &batch.unpacking) {
+                    return r.why(&why);
+                }
                 rays::barrier(&list);
                 r.rays.counts.unpacked.fetch_add(batch.unpacking.iter().filter(|r| r.step != Step::Instances).count() as u64, Relaxed);
             }
-            run(&batch.beside);
+            if let Err(why) = self.unpack_runs(&mut list, &batch.beside) {
+                return r.why(&why);
+            }
             let at_once = r.rays.at_once();
             if at_once.is_some() && !batch.beside.is_empty() {
                 rays::barrier(&list);
@@ -520,6 +548,9 @@ impl Recorder {
                     InfoType: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE,
                 });
                 list.BuildRaytracingAccelerationStructure(&desc, size.as_ref().map(std::slice::from_ref));
+                if let Err(why) = self.grows(&mut list, BUILD) {
+                    return r.why(&why);
+                }
             }
             rays::barrier(&list);
             for b in batch.builds.iter().filter(|b| b.of.kind == TOP) {
@@ -542,6 +573,9 @@ impl Recorder {
                 };
                 list.CopyBufferRegion(buffer, to, &bench.buffer, at - bench.va, 8);
                 copied = true;
+                if let Err(why) = self.grows(&mut list, COPY) {
+                    return r.why(&why);
+                }
             }
             if copied {
                 rays::barrier(&list);

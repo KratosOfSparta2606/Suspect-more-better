@@ -350,20 +350,35 @@ impl Runs {
         self.shown
     }
 
-    /// One crashed that was so far; `listed` pipelines were found to be the cause by now. Whether to start another.
-    fn again(&mut self, now: Far, listed: u32) -> bool {
+    /// One crashed that was so far; `listed` pipelines were found to be the cause by now. Whether to start another. `lost`: it lost the card. (One that is
+    /// lost whatever is made would else have one pipeline after the other listed, and that is no way forward.)
+    fn again(&mut self, now: Far, listed: u32, lost: bool) -> bool {
         self.crashes += 1;
-        self.idle = if now.made > 0 || listed > self.listed { 0 } else { self.idle + 1 };
+        self.idle = if now.made > 0 || !lost && listed > self.listed { 0 } else { self.idle + 1 };
         (self.listed, self.made, self.done) = (listed, self.made + now.made, self.done + now.done);
         self.crashes < Self::MOST && self.idle < Self::IDLE
     }
 }
 
-/// Whether a process that ended so crashed: Windows ended it for an error (0xc...). One that was ended from outside, or ended itself, has another code;
-/// a console that was closed and a session that ends have these three.
+/// How long the next process waits behind one that lost the card (`native/`'s `prepare.rs`, `rest`): Windows takes some seconds to start a driver again.
+/// Longer each time none was made (`idle` in a row). After underlight3d (Mandy), GPL-3.0-or-later.
+fn rest(idle: u32) -> Duration {
+    Duration::from_secs(5) * 2u32.pow(idle.min(3))
+}
+
+/// The game's program ends with this when the card is gone. (Not 0x887a0005: with that AMD's compiler ends it, and a pipeline is to blame.)
+const CARD_LOST: u32 = 0x887a_0007;
+
+fn lost_the_card(ended: ExitStatus) -> bool {
+    ended.code().is_some_and(|code| code as u32 == CARD_LOST)
+}
+
+/// Whether a process that ended so crashed: Windows ended it for an error (0xc...), or AMD's compiler did, with 3, 0x80000003 or 0x887a0005 (as Xiaohu
+/// Native 4.1.2 has found). One that was ended from outside, or ended itself, has another code; a console that was closed and a session that ends have
+/// these three.
 fn crashed(ended: ExitStatus) -> bool {
     const FROM_OUTSIDE: [u32; 3] = [0xc000_013a, 0xc000_0142, 0xc000_026b];
-    ended.code().is_some_and(|code| code as u32 >> 30 == 3 && !FROM_OUTSIDE.contains(&(code as u32)))
+    ended.code().is_some_and(|code| (code as u32 >> 31 == 1 || code == 3) && !FROM_OUTSIDE.contains(&(code as u32)))
 }
 
 /// Runs the process that compiles to its end, and another one when it crashes ([`Runs`]). `look` hears what is new and says whether to go on (it is asked
@@ -390,13 +405,22 @@ fn run(mut other: Command, look: &dyn Fn(Far) -> bool, runs: &mut Runs) -> Resul
             if stopped.is_some() || hung || !crashed(ended) {
                 break ended;
             }
-            let far = shared.far();
-            if !runs.again(far, shared.sheet().listed.load(Ordering::Acquire)) {
+            let (far, lost) = (shared.far(), lost_the_card(ended));
+            let how = if lost { "lost the graphics card" } else { "crashed" };
+            if !runs.again(far, shared.sheet().listed.load(Ordering::Acquire), lost) {
                 look(runs.far(far, false));
-                bail!("the program that makes the pipelines crashed {} times, now with {ended}; it is not started again", runs.crashes);
+                bail!("the program that makes the pipelines {how} ({ended}); after {} such ends it is not started again", runs.crashes);
             }
-            println!("native         the program that makes the pipelines crashed ({ended}) when it had made {} of {}; it goes on", far.made, far.missing);
+            println!("native         the program that makes the pipelines {how} ({ended}) when it had made {} of {}; it goes on", far.made, far.missing);
             shared.sheet().far.iter().for_each(|n| n.store(0, Ordering::Release));
+            let since = Instant::now();
+            while lost && since.elapsed() < rest(runs.idle) {
+                if !look(runs.shown) {
+                    // (Nobody wants to wait any more, and none runs that would have to stop.)
+                    return Ok(false);
+                }
+                std::thread::sleep(LOOK);
+            }
             (last, heard) = (None, Instant::now());
             other = start()?;
         }
@@ -493,6 +517,10 @@ mod tests {
         let handle = std::env::var(SHARED).unwrap().split_once(',').unwrap().0.parse::<usize>().unwrap();
         // SAFETY: the handle this process inherited, and a view of all of it.
         let sheet = unsafe { &*MapViewOfFile(handle as HANDLE, FILE_MAP_READ | FILE_MAP_WRITE, 0, 0, size_of::<Sheet>()).Value.cast::<Sheet>() };
+        if let Some(folder) = how.strip_prefix("loses ") {
+            std::fs::write(Path::new(folder).join(std::process::id().to_string()), b"").unwrap();
+            std::process::exit(CARD_LOST as i32);
+        }
         for made in 0..=4 {
             [100, 4, made, 40, made * 10].iter().zip(&sheet.far).for_each(|(n, to)| to.store(*n, Ordering::Release));
             std::thread::sleep(Duration::from_millis(500));
@@ -552,18 +580,39 @@ mod tests {
     fn crashes_are_told_from_other_ends_and_have_a_limit() {
         use std::os::windows::process::ExitStatusExt;
         let ended = |code: u32| crashed(ExitStatus::from_raw(code));
-        assert!([0xc000_0005, 0xc000_0409, 0xc000_00fd].into_iter().all(ended));
+        assert!([0xc000_0005, 0xc000_0409, 0xc000_00fd, 3, 0x8000_0003, 0x887a_0005].into_iter().all(ended));
+        assert!(ended(CARD_LOST) && lost_the_card(ExitStatus::from_raw(CARD_LOST)) && !lost_the_card(ExitStatus::from_raw(0x887a_0005)));
         // By us or the player, a console that was closed, the end of the session, an error of its own.
         assert!(![0, 1, 101, 0x4001_0004, 0xc000_013a, 0xc000_026b].into_iter().any(ended));
         let made = |made| Far { looked: 9, missing: 9, made, ..Far::default() };
         // Nothing comes of it: a few times.
         let mut runs = Runs::default();
-        assert_eq!([made(5), made(0), made(0), made(0)].map(|far| runs.again(far, 0)), [true, true, true, false]);
+        assert_eq!([made(5), made(0), made(0), made(0)].map(|far| runs.again(far, 0, false)), [true, true, true, false]);
         // One pipeline after another is found, or something is made each time: longer, but not for ever.
         let mut runs = Runs::default();
-        assert_eq!((1..100).take_while(|n| runs.again(made(0), n / 2)).count(), 29);
+        assert_eq!((1..100).take_while(|n| runs.again(made(0), n / 2, false)).count(), 29);
         let mut runs = Runs::default();
-        assert_eq!((1..100).take_while(|_| runs.again(made(1), 0)).count(), 29);
+        assert_eq!((1..100).take_while(|_| runs.again(made(1), 0, false)).count(), 29);
+        // A card that is lost whatever is made: what is found out by that counts for nothing. As long as some are made it goes on.
+        let mut runs = Runs::default();
+        assert_eq!((1..100).take_while(|&n| runs.again(made(0), n, true)).count(), 2);
+        let mut runs = Runs::default();
+        assert_eq!((1..100).take_while(|_| runs.again(made(1), 0, true)).count(), 29);
+    }
+
+    /// Behind a lost card the next process waits for the driver to be back, longer each time and never for long; and who does not want to wait is not kept.
+    #[test]
+    fn the_next_process_waits_for_the_card_to_be_back() {
+        assert_eq!([0, 1, 2, 9].map(|idle| rest(idle).as_secs()), [5, 10, 20, 40]);
+        let at = Scratch::new("loses");
+        std::fs::create_dir_all(&at.0).unwrap();
+        let mut other = Command::new(std::env::current_exe().unwrap());
+        other.args(["--exact", "native::prepare::tests::stands_in_for_the_program_that_compiles"]);
+        other.env("SUSPECT_NATIVE_TEST_COMPILES", format!("loses {}", at.0.display())).stdout(Stdio::null()).stderr(Stdio::null());
+        let began = Instant::now();
+        let (_, came) = with_sheet(other, &|_| began.elapsed() < Duration::from_secs(2));
+        assert!(!came.unwrap());
+        assert_eq!(std::fs::read_dir(&at.0).unwrap().count(), 1, "started once, and not again at once");
     }
 
     #[test]

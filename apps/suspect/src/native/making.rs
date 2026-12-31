@@ -41,6 +41,10 @@ pub(super) struct Step {
     version: u32,
     /// The same for an NVIDIA card's: what changes for those alone costs nobody else a wait.
     nvidia: u32,
+    /// And for one of AMD's.
+    amd: u32,
+    /// And for one of Intel's.
+    intel: u32,
     /// What the window calls it (`preload_ui`'s `LABELS`).
     label: &'static str,
     /// The bytes it takes on the disk at the most, `work` included.
@@ -69,13 +73,15 @@ pub(super) const STEPS: [Step; 1] = [
     // (`by_hash/code.rs` of `suspect-shader`); and our own programs, for the one that gathers the indirect light, which evens a light of few frames
     // out. On AMD's cards those as well that open a texture by a place of 16 bits, those that gather the light in fog and clouds, which count
     // exactly there (31 of the 64), and the title's own program for the sun's shadow (`SHORT_PLACES`, `EXACT` and `ours.rs` of `suspect-pack`). On cards
-    // of neither maker those as well that name barycentrics. Every other is taken from the file before.)
-    Step { file: "render.pack", tag: b"HUSTLER2", version: 5, nvidia: 6, label: "native.step.programs", room: 2 << 30, make: Some(super::programs::make) },
+    // of neither maker those as well that name barycentrics. Every other is taken from the file before. 6 on AMD's: six more programs that leave at the
+    // kill and the rain (`emit::LEAVE_AT_THE_KILL`, `RAIN`), and an end to six walks along rays that had none. 6 on Intel's: all are made again, for the atomics of the
+    // title's buffers with a format (`emit::TYPED_UAVS`). 7: and those of our own programs (`shaders/replace/heap_counts.hlsli`).)
+    Step { file: "render.pack", tag: b"HUSTLER2", version: 5, nvidia: 6, amd: 6, intel: 7, label: "native.step.programs", room: 2 << 30, make: Some(super::programs::make) },
 ];
 
 /// The raw forms of the programs behind the reflections, for players who want those (`rr_raw`): the program does without. The other pack stays as it
 /// is, so nobody waits for that again. (3: without the material masks, which stay in their usual form.)
-const RAW: [Step; 1] = [Step { file: "render.raw.pack", tag: b"HUSTLER2", version: 3, nvidia: 3, label: "native.step.programs", room: 64 << 20, make: Some(super::programs::make_raw) }];
+const RAW: [Step; 1] = [Step { file: "render.raw.pack", tag: b"HUSTLER2", version: 3, nvidia: 3, amd: 3, intel: 4, label: "native.step.programs", room: 64 << 20, make: Some(super::programs::make_raw) }];
 
 /// Whether the raw forms are still to be made.
 pub(super) fn wants_raw(folder: &Path, build: &str) -> bool {
@@ -94,7 +100,7 @@ pub(super) fn raw(game: &Path, folder: &Path, build: &str) -> Result<()> {
 
 /// The programs mods bring, which the game's own files do not have ([`super::programs::gather`]): a small pack beside the big one, of the same converter.
 const MORE: [Step; 1] =
-    [Step { file: "render.more.pack", tag: b"HUSTLER2", version: STEPS[0].version, nvidia: STEPS[0].nvidia, label: "native.step.programs", room: 64 << 20, make: Some(super::programs::make_more) }];
+    [Step { file: "render.more.pack", tag: b"HUSTLER2", version: STEPS[0].version, nvidia: STEPS[0].nvidia, amd: STEPS[0].amd, intel: STEPS[0].intel, label: "native.step.programs", room: 64 << 20, make: Some(super::programs::make_more) }];
 
 /// Whether it is still to be made. `new`: there are programs since that are not in it.
 pub(super) fn wants_more(folder: &Path, build: &str, new: bool) -> bool {
@@ -152,7 +158,12 @@ const SPARE: u64 = 1 << 30;
 impl Step {
     /// This step's number for the kind of card `build` names.
     fn version(&self, build: &str) -> u32 {
-        if build.split_once(' ').is_some_and(|b| b.1.starts_with("nvidia-")) { self.nvidia } else { self.version }
+        match build.split_once(' ') {
+            Some((_, card)) if card.starts_with("nvidia-") => self.nvidia,
+            Some((_, card)) if card.starts_with("amd-") => self.amd,
+            Some((_, card)) if card.starts_with("intel-") => self.intel,
+            _ => self.version,
+        }
     }
 
     fn note(&self, folder: &Path) -> PathBuf {
@@ -303,7 +314,7 @@ mod tests {
     }
 
     fn step(make: fn(&Task) -> Result<()>) -> Step {
-        Step { file: "render.pack", tag: b"HUSTLER2", version: 1, nvidia: 1, label: "native.step.programs", room: 1 << 10, make: Some(make) }
+        Step { file: "render.pack", tag: b"HUSTLER2", version: 1, nvidia: 1, amd: 1, intel: 1, label: "native.step.programs", room: 1 << 10, make: Some(make) }
     }
 
     #[test]
@@ -358,7 +369,7 @@ mod tests {
         assert!(!wants_more(&folder, GAME, false) && wants_more(&folder, OTHER, false));
         wants(b"more");
         assert!(super::super::programs::gather(&folder, &wanted).unwrap() == 1 && wants_more(&folder, GAME, true));
-        assert_eq!((MORE[0].version, MORE[0].nvidia), (STEPS[0].version, STEPS[0].nvidia));
+        assert_eq!((MORE[0].version, MORE[0].nvidia, MORE[0].amd, MORE[0].intel), (STEPS[0].version, STEPS[0].nvidia, STEPS[0].amd, STEPS[0].intel));
     }
 
     #[test]
@@ -401,9 +412,25 @@ mod tests {
         assert_eq!((missing(&folder, &nvidia, &new).len(), made()), (1, b"without".to_vec()));
         all(&game, &folder, &nvidia, &new).unwrap();
         assert_eq!((missing(&folder, &nvidia, &new).len(), made()), (0, b"with".to_vec()));
+        // One with another number for AMD's costs neither NVIDIA's owners nor those of other cards anything.
+        let theirs = [Step { amd: 2, ..step(there) }];
+        for (card, waits) in [("nvidia-32", 0), ("other-32", 0), ("amd-64-later", 1), ("amd-64-rdna2", 1)] {
+            all(&game, &folder, &format!("{GAME} {card}"), &old).unwrap();
+            assert_eq!(missing(&folder, &format!("{GAME} {card}"), &theirs).len(), waits, "{card}");
+        }
+        // Nor does one with another number for Intel's.
+        for (card, waits) in [("nvidia-32", 0), ("other-32", 0), ("amd-64-later", 0), ("intel-32", 1)] {
+            all(&game, &folder, &format!("{GAME} {card}"), &old).unwrap();
+            assert_eq!(missing(&folder, &format!("{GAME} {card}"), &[Step { intel: 2, ..step(there) }]).len(), waits, "{card}");
+        }
         // One of AMD's from before there were two kinds of them is made again, with nothing taken from it.
         all(&game, &folder, &format!("{GAME} amd-64"), &old).unwrap();
         assert!(missing(&folder, &amd, &old).len() == 1 && old[0].before(&folder, &amd).is_none() && new[0].before(&folder, &amd).is_none());
+        // So is one of Intel's from before those had a kind of their own, without another number.
+        let [other, intel] = ["other-32", "intel-32"].map(|card| format!("{GAME} {card}"));
+        all(&game, &folder, &other, &old).unwrap();
+        let next = Step { version: 2, intel: 2, ..step(there) };
+        assert!(missing(&folder, &intel, &old).len() == 1 && next.before(&folder, &intel).is_none() && next.before(&folder, &other).is_some());
         // Not out of a damaged one, another card's, or one without a note.
         all(&game, &folder, &nvidia, &old).unwrap();
         assert!(new[0].before(&folder, &nvidia).is_some() && new[0].before(&folder, &wider).is_none());

@@ -73,6 +73,7 @@
 // only in arms the candidate does not take (the compiled body does not depend on them).
 
 #include "view_heap_layout.hlsli"
+#include "heap_counts.hlsli"
 
 static uint _738;
 
@@ -5214,7 +5215,7 @@ void comp_main()
             uint _17365 = asuint(asfloat(view_shifts.Load<uint>((min((min(_17357, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
             uint _17366 = _17352 + _17365;
             uint _17374;
-            heap_RWByteAddressBuffer(min(_17357, NULL_SLOT)).InterlockedAdd((min(((_17366 < _17365) ? _17352 : _17366), 2147483584u) >> 2u) * 4 + 0, _17317, _17374);
+            HEAP_COUNTS(heap_RWByteAddressBuffer, min(_17357, NULL_SLOT)).InterlockedAdd((min(((_17366 < _17365) ? _17352 : _17366), 2147483584u) >> 2u) * 4 + 0, _17317, _17374);
             _17375 = _17317;
         }
         _17284 = _17285 ? (1u ^ (_17285 ? uint(_17285 && _17310) : _17375)) : _17375;

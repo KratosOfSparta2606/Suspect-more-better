@@ -5,25 +5,26 @@
 //! are told here how wide a strand is to be at least, as a part of those two pixels. For the engine's own upscaler, and FSR, all stays as the title
 //! has it. Found out and measured by LarpSandwich Native (MochaMishu, GPL-3.0-or-later).
 //!
-//! `SUSPECT_NATIVE_PC_RENDER_HAIR=game`: the title's own way with DLSS too.
-use std::sync::OnceLock;
+//! The menu's `fine_hair` off (`SUSPECT_NATIVE_PC_RENDER_HAIR=0` at the start): the title's own way with DLSS too.
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 /// One pixel of two.
 const NARROW: f32 = 0.5;
 
+static FINE: AtomicBool = AtomicBool::new(true);
+
+/// Finer hair with DLSS, or the title's own: from the next draw on.
+pub(crate) fn ask(on: bool) {
+    FINE.store(on, Relaxed);
+}
+
 /// The word both programs ask for: nought is the title's own way.
 pub(super) fn strands() -> u32 {
-    static GAMES: OnceLock<bool> = OnceLock::new();
-    let games = *GAMES.get_or_init(|| as_the_game(std::env::var("SUSPECT_NATIVE_PC_RENDER_HAIR").ok().as_deref()));
-    word(games, super::upscaler::is_dlss())
+    word(FINE.load(Relaxed), super::upscaler::is_dlss())
 }
 
-fn as_the_game(value: Option<&str>) -> bool {
-    value.is_some_and(|v| ["game", "0", "off"].contains(&v.trim().to_ascii_lowercase().as_str()))
-}
-
-fn word(games: bool, dlss: bool) -> u32 {
-    if dlss && !games { NARROW.to_bits() } else { 0 }
+fn word(fine: bool, dlss: bool) -> u32 {
+    if dlss && fine { NARROW.to_bits() } else { 0 }
 }
 
 #[cfg(test)]
@@ -31,10 +32,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn strands_are_narrow_with_dlss_alone_and_one_word_brings_back_the_games() {
-        assert_eq!(f32::from_bits(word(false, true)), 0.5);
-        assert_eq!([word(false, false), word(true, true), word(true, false)], [0; 3]);
-        assert!(["game", " Game ", "0", "off"].into_iter().all(|v| as_the_game(Some(v))));
-        assert!(![None, Some(""), Some("1"), Some("fine")].into_iter().any(as_the_game));
+    fn strands_are_narrow_with_dlss_alone_and_the_menu_brings_back_the_games() {
+        assert_eq!(f32::from_bits(word(true, true)), 0.5);
+        assert_eq!([word(true, false), word(false, true), word(false, false)], [0; 3]);
+        assert!(FINE.load(Relaxed) && crate::rows::set("fine_hair", "0") && !FINE.load(Relaxed));
+        assert!(crate::rows::set("fine_hair", "1") && FINE.load(Relaxed));
     }
 }

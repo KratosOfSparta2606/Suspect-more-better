@@ -7,9 +7,14 @@
 //! keeps the section for good, whatever is closed and even when the process is gone: each start of the game cost the PC 2 GB until its next.
 //!
 //! So a piece is opened by its address when it is new. Before anybody has it, there is nothing in it to lose.
+//!
+//! Not so with an AMD card under Wine where [`later`] is asked for: there nothing is opened before the card is shown it, and of a large piece no more than the parts it
+//! needs (`render::space`). Opening takes the pages as they are and writes nothing, so nothing can be lost. And what is open costs: vkd3d-proton cannot
+//! put such memory away (`Evict` is for the card's own), and the kernel's driver looks through every page of it each time work is handed to the card.
+//! With all 3.7 GB open that took 100 ms a frame, in the menus too.
 use std::collections::BTreeMap;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{OnceLock, PoisonError, RwLock};
 use std::time::Instant;
 
@@ -58,7 +63,7 @@ pub(super) fn fill(at: usize, bytes: usize) -> bool {
         return false;
     }
     let began = Instant::now();
-    let heap = CARD.get().and_then(|card| match opened(card, at, bytes) {
+    let heap = CARD.get().filter(|_| !later()).and_then(|card| match opened(card, at, bytes) {
         Ok(heap) => Some(heap),
         Err(e) => {
             tracing::error!("memory: the card cannot be shown {bytes:#x} bytes at {at:#x}: {e}");
@@ -81,16 +86,31 @@ fn stay_for(radeon: bool, asked: Option<&str>) -> u64 {
     }
 }
 
+/// What [`may_stay`] was told.
+static RADEON: AtomicBool = AtomicBool::new(false);
 /// What [`stay_for`] said.
 static MOST: AtomicU64 = AtomicU64::new(0);
 
 /// For the pieces from here on: whether the card is one of AMD's.
 pub(crate) fn may_stay(radeon: bool) {
+    RADEON.store(radeon, Relaxed);
     let most = stay_for(radeon, std::env::var("SUSPECT_NATIVE_PC_PIECES_STAY").ok().as_deref());
     if most != 0 {
         tracing::info!("memory: up to {} MiB of the game's stay in reach of the card from when they are new", most >> 20);
     }
     MOST.store(most, Relaxed);
+    if later() && !waits_for_the_map(std::env::var(WAITS).ok().as_deref()) {
+        tracing::warn!("memory: {WAITS}=true is not set, and without it the card's driver can crash while the world loads: it goes in front of what starts Proton (in Steam's launch options: {WAITS}=true %command%)");
+    }
+}
+
+/// Mesa's word for its driver to wait until the card knows where memory lies that was laid somewhere just now. Mesa reads it before the program starts; Wine
+/// hands the program what stood there. (An RX 9070 read addresses that led nowhere yet without it: the driver crashed as the world loaded, or the picture stood still.)
+const WAITS: &str = "radv_wait_for_vm_map_updates";
+
+/// (Mesa takes no other word for yes.)
+fn waits_for_the_map(said: Option<&str>) -> bool {
+    said == Some("true")
 }
 
 /// Whether a new piece stays, and counts it.
@@ -98,6 +118,23 @@ fn stays(bytes: usize) -> bool {
     static KEPT: AtomicU64 = AtomicU64::new(0);
     let most = MOST.load(Relaxed);
     most != 0 && KEPT.fetch_update(Relaxed, Relaxed, |kept| kept.checked_add(bytes as u64).filter(|&all| all <= most)).is_ok()
+}
+
+/// Whether memory is opened when the card is first shown it, and not when it is new: with an AMD card under Wine, if `SUSPECT_NATIVE_PC_PIECES_LATER=1`.
+/// (Not by itself yet: an RX 9070 went from 5 to 54 frames a second with it, and after some ten minutes the picture stood still.)
+pub(crate) fn later() -> bool {
+    static LATER: OnceLock<bool> = OnceLock::new();
+    RADEON.load(Relaxed)
+        && *LATER.get_or_init(|| opens_later(crate::panels::on_wine(), std::env::var("SUSPECT_NATIVE_PC_PIECES_LATER").ok().as_deref()))
+}
+/// Whether what was opened so is closed again when nobody has used it for a while (`SUSPECT_NATIVE_PC_PIECES_CLOSE=0`: it stays open).
+pub(crate) fn closes() -> bool {
+    static CLOSES: OnceLock<bool> = OnceLock::new();
+    *CLOSES.get_or_init(|| !matches!(std::env::var("SUSPECT_NATIVE_PC_PIECES_CLOSE").ok().as_deref().map(str::trim), Some("0" | "off")))
+}
+
+fn opens_later(wine: bool, asked: Option<&str>) -> bool {
+    wine && matches!(asked.map(str::trim), Some("1" | "on"))
 }
 
 fn opened(card: &ID3D12Device13, at: usize, bytes: usize) -> windows::core::Result<ID3D12Heap> {
@@ -120,6 +157,13 @@ mod tests {
     fn pieces_stay_on_a_radeon_that_is_asked_to_keep_them() {
         assert_eq!([None, Some("0"), Some("x"), Some("3072"), Some(" 1 ")].map(|asked| stay_for(true, asked)), [0, 0, 0, 3 << 30, u64::MAX]);
         assert_eq!([None, Some("3072"), Some("1")].map(|asked| stay_for(false, asked)), [0; 3]);
+    }
+
+    #[test]
+    fn memory_is_opened_later_under_wine_alone_and_where_asked() {
+        assert_eq!([None, Some("1"), Some(" on "), Some("0")].map(|asked| opens_later(true, asked)), [false, true, true, false]);
+        assert_eq!([None, Some("1")].map(|asked| opens_later(false, asked)), [false; 2]);
+        assert_eq!([Some("true"), None, Some("1"), Some("false")].map(waits_for_the_map), [true, false, false, false]);
     }
 
     #[test]

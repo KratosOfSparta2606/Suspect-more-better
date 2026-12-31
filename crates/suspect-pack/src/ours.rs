@@ -34,6 +34,8 @@ pub(crate) struct Ours {
     registers: Option<&'static str>,
     /// Of one that traces, the same with every ray a miss, for a card that refuses the other (`shaders/replace/no_rays.hlsli`).
     no_rays: Option<&'static [u8]>,
+    /// Of one that counts in a buffer with a format, `code` and `no_rays` with typed atomics, for Intel's cards (`shaders/replace/heap_counts.hlsli`).
+    typed: [Option<&'static [u8]>; 2],
 }
 
 /// Programs of which the ready pack has the plain translation, its views in the root signature, where our replacement opens each view through
@@ -133,7 +135,8 @@ fn declared(code: &[u8]) -> Result<Vec<(u32, u8)>, String> {
 impl Ours {
     /// Its code for this card.
     fn code(&self) -> &'static [u8] {
-        self.no_rays.filter(|_| !emit::host_ray_queries()).unwrap_or(self.code)
+        let typed = self.typed.map(|form| form.filter(|_| emit::intel()));
+        self.no_rays.filter(|_| !emit::host_ray_queries()).map(|code| typed[1].unwrap_or(code)).unwrap_or(typed[0].unwrap_or(self.code))
     }
 
     /// The structures its code for this card traces: none where every ray is a miss.
@@ -325,6 +328,12 @@ pub(crate) fn all() -> bool {
 #[cfg(test)]
 pub(crate) fn code_of(hash: u64) -> &'static [u8] {
     OURS.iter().find(|o| o.hash == hash).unwrap().code
+}
+
+/// Each of ours, with its code for this card.
+#[cfg(test)]
+pub(crate) fn codes() -> Vec<(u64, &'static [u8])> {
+    OURS.iter().map(|o| (o.hash, o.code())).collect()
 }
 
 /// How many of ours trace, and whether each of them has a form that does not and binds nothing the other does not.

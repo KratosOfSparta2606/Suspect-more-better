@@ -118,7 +118,8 @@ impl Lower<'_> {
                 let store = name.starts_with("buffer_store_");
                 let atomic = name.starts_with("buffer_atomic_");
                 let load = name.starts_with("buffer_load_") || (format.is_some() && name.starts_with("tbuffer_load_format_"));
-                if !(store || atomic || load) {
+                // (A typed atomic's view is found in the heap: a register would show it as a raw one.)
+                if !(store || atomic || load) || atomic && super::counts_by_format(used) {
                     return None;
                 }
                 let uav = store || atomic || used.kind == ResourceType::Uav;

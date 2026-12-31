@@ -334,6 +334,11 @@ static VIEW_LIMIT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::
 /// ([`super::set_radeon`]); on later ones that brings the driver down.
 const DECALS_CUT: u64 = 0x3e28_ebd6_128b_d351;
 
+/// The programs of rain: each drop takes its views by numbers of its own. On RX 6000 cards these places are said to differ, too: with one for all lanes a
+/// drop has another's textures, green and blue streaks on an RX 6700 XT. (From Xiaohu Native 4.1.2, GPL-3.0-or-later, who says it on every Radeon. On the
+/// later ones we wait for somebody to have looked, for what [`DECALS_CUT`] did there.)
+pub const RAIN: [u64; 3] = [0x175b_7bea_0cfc_9a9c, 0x6497_4027_a11d_aa59, 0x89e9_ab13_95b5_d1c9];
+
 /// See [`VIEW_LIMIT`]: `null_slot` is the last slot of the host's view heap, kept null.
 pub fn set_view_heap_limit(null_slot: u32) {
     VIEW_LIMIT.store(null_slot, std::sync::atomic::Ordering::Relaxed);
@@ -891,8 +896,8 @@ impl Shader {
         props: (u32, u32),
     ) -> V {
         // (Asked before the index is one for all lanes: `set_radeon`.)
-        let nonuniform = nonuniform
-            || !matches!(index, V::Const(_)) && super::radeon().is_some_and(super::Radeon::is_rdna2) && super::by_hash::current_hash() == DECALS_CUT;
+        let differs = |hash| hash == DECALS_CUT || !sampler && RAIN.contains(&hash);
+        let nonuniform = nonuniform || !matches!(index, V::Const(_)) && super::radeon().is_some_and(super::Radeon::is_rdna2) && differs(super::by_hash::current_hash());
         // a view index past the host heap (`set_view_heap_limit`) reads its null slot instead
         let limit = VIEW_LIMIT.load(std::sync::atomic::Ordering::Relaxed);
         // (as `dx.op.binary` UMin: a compare and select emitted here made the bitcode invalid)

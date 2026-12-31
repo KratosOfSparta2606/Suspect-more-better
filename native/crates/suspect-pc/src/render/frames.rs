@@ -126,6 +126,29 @@ pub(crate) fn few_real_now() -> Option<[u32; 3]> {
     few_real(hertz, made).map(|few| [hertz, made + 1, few])
 }
 
+/// With fewer real frames a second than this, what moves has gone so far from one to the next that the pictures between them show torn faces, arms
+/// and water (seen at 6 to 12 on an RTX 2060 Super, with MVFG at 3x).
+const TOO_FEW: f32 = 20.0;
+
+/// The real frames a second of the last ten seconds, where they are too few for the pictures that are generated between them.
+pub(crate) fn too_few_now() -> Option<u32> {
+    if !world_drawn() || super::generate::to_a_frame() == 0 {
+        return None;
+    }
+    too_few(&last_minute())
+}
+
+fn too_few(times: &[f32]) -> Option<u32> {
+    let mut took = 0.0;
+    let lately = times.iter().rev().take_while(|&&ms| {
+        let within = took < 10_000.0;
+        took += if within { ms } else { 0.0 };
+        within
+    });
+    let rate = 1000.0 * lately.count() as f32 / took;
+    (rate < TOO_FEW).then_some(rate as u32)
+}
+
 /// All draws since the start, up to the frame that ended last.
 pub(super) fn drawn() -> u64 {
     DRAWN.load(Relaxed)
@@ -505,6 +528,15 @@ mod tests {
         assert_eq!([(75, 2), (60, 2), (60, 3), (144, 5), (165, 5)].map(|(hertz, made)| few_real(hertz, made)), [Some(25), Some(20), Some(15), Some(24), Some(27)]);
         // Thirty are enough, one of 59.94 Hz has them at 2x, and nothing is said without generated ones or of a screen nobody knows.
         assert_eq!([(60, 1), (59, 1), (119, 3), (144, 3), (240, 5), (24, 0), (0, 3)].map(|(hertz, made)| few_real(hertz, made)), [None; 7]);
+    }
+
+    #[test]
+    fn pictures_between_too_few_real_frames_are_told_of() {
+        assert_eq!(too_few(&[100.0; 200]), Some(10));
+        assert_eq!([too_few(&[50.0; 400]), too_few(&[33.3; 900]), too_few(&[])], [None; 3]);
+        // Only the last ten seconds count: a slow time before them is over, and one that has begun is told of.
+        assert_eq!(too_few(&[[100.0; 200], [25.0; 200], [25.0; 200]].concat()), None);
+        assert_eq!(too_few(&[[25.0; 100], [160.0; 100]].concat()), Some(6));
     }
 
     #[test]

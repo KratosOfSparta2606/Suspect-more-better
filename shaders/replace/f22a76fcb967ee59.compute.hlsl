@@ -177,6 +177,7 @@
 //   kind v52, the bit v54 (0), triangle pointer v31.
 
 #include "view_heap_layout.hlsli"
+#include "heap_counts.hlsli"
 
 static uint _587;
 
@@ -4083,7 +4084,7 @@ void comp_main()
                     uint _3700 = _3682 * 4u;
                     uint _3714 = _3700 + shift_T5_100;
                     uint _3723;
-                    heap_RWByteAddressBuffer(view_T5_100).InterlockedAdd((min(((_3714 < shift_T5_100) ? _3700 : _3714), 2147483584u) >> 2u) * 4 + 0, _3688, _3723);
+                    HEAP_COUNTS(heap_RWByteAddressBuffer, view_T5_100).InterlockedAdd((min(((_3714 < shift_T5_100) ? _3700 : _3714), 2147483584u) >> 2u) * 4 + 0, _3688, _3723);
                 }
             }
             _3680 = 1u ^ uint(_3683);

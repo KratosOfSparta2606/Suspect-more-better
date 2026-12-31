@@ -124,16 +124,22 @@ impl Frame<'_> {
 
     /// The frame when `moved` have passed.
     fn draws(&self, moved: i32) {
+        let square = |x: i32, y: i32| in_square(x, y, moved as f32);
+        self.shows(&|x, y| scene(x, y, moved as f32), &|x, y| if square(x, y) { (0.05, [SQUARE, 0]) } else { (0.004, [GROUND, 0]) });
+    }
+
+    /// The frame with this picture; `is` has each place's depth, and how far it has gone to the right and down since the frame before.
+    fn shows(&self, picture: &dyn Fn(i32, i32) -> f32, is: &dyn Fn(i32, i32) -> (f32, [i32; 2])) {
         let places = |[wide, high]: [u32; 2]| (0..high as i32).flat_map(move |y| (0..wide as i32).map(move |x| (x, y)));
         let render = self.inputs.said.render;
         // (What a place of the drawn grid shows of the picture.)
         let (across, down) = ((self.size[0] / render[0]) as i32, (self.size[1] / render[1]) as i32);
-        let square = |x: i32, y: i32| in_square(x * across + across / 2, y * down + down / 2, moved as f32);
-        let depth: Vec<u8> = places(render).flat_map(|(x, y)| if square(x, y) { 0.05f32 } else { 0.004 }.to_le_bytes()).collect();
+        let drawn: Vec<_> = places(render).map(|(x, y)| is(x * across + across / 2, y * down + down / 2)).collect();
+        let depth: Vec<u8> = drawn.iter().flat_map(|(depth, _)| depth.to_le_bytes()).collect();
         // (To where it was.)
-        let vector = |by: i32| half(-by as f32 / across as f32).to_le_bytes();
-        let vectors: Vec<u8> = places(render).flat_map(|(x, y)| vector(if square(x, y) { SQUARE } else { GROUND })).collect();
-        let picture: Vec<u8> = places(self.size).flat_map(|(x, y)| grey(self.format, scene(x, y, moved as f32))).collect();
+        let vector = |[x, y]: [i32; 2]| half(-x as f32 / across as f32) | half(-y as f32 / down as f32) << 16;
+        let vectors: Vec<u8> = drawn.iter().flat_map(|&(_, by)| vector(by).to_le_bytes()).collect();
+        let picture: Vec<u8> = places(self.size).flat_map(|(x, y)| grey(self.format, picture(x, y))).collect();
         fill(self.gpu, &self.inputs.copies.depth, DXGI_FORMAT_R32_TYPELESS, render, &depth);
         fill(self.gpu, &self.inputs.copies.vectors, DXGI_FORMAT_R16G16_FLOAT, render, &vectors);
         fill(self.gpu, &self.picture, self.format, self.size, &picture);
@@ -190,6 +196,47 @@ fn what_moves_is_on_its_way_in_each_picture_and_letters_stay() {
                 println!("{format:?}, {} of {}: the square from {from} to {to} (it is at {want}); {lost} of {all} of the letters lost; {others} others are not as they are", n + 1, count + 1);
                 assert!((from - want).abs() <= 2.0 && (to - want - 159.0).abs() <= 2.0, "{from} to {to}, not {want} to {}", want + 159.0);
                 assert!(lost * 100 < all && others < 1500, "{lost} of {all} letters, {others} others");
+            }
+        }
+    }
+    let complaints = gpu.complaints();
+    assert!(complaints.is_empty(), "{}", complaints.join(" | "));
+}
+
+/// The camera looks back at the car that is driven: the road goes away under its nose, where the car's shadow is, narrower than a step of the road.
+#[test]
+fn the_road_that_goes_under_a_car_leaves_its_shadow_dark() {
+    let Some(gpu) = Gpu::get() else { return };
+    let car = |x: i32, y: i32| (440..840).contains(&x) && (240..440).contains(&y);
+    let grain = |x: i32, y: i32| {
+        let n = x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263);
+        ((n ^ (n >> 13)).wrapping_mul(1_274_126_177) >> 16 & 7) as f32 / 255.0
+    };
+    for format in [SDR, HDR] {
+        for (step, shadow) in [(48, 24), (96, 30), (144, 40)] {
+            let shown = |frames: i32| {
+                move |x: i32, y: i32| {
+                    let lit = 0.45 + 2.0 * grain(x, y + frames * step);
+                    match (car(x, y), (420..860).contains(&x) && (400..440 + shadow).contains(&y)) {
+                        (true, _) => 0.8,
+                        (_, true) => lit * 0.35,
+                        _ => lit,
+                    }
+                }
+            };
+            let is = |x: i32, y: i32| if car(x, y) { (0.0125, [0, 0]) } else { (0.01, [0, -step]) };
+            let frame = Frame::new(&gpu, format, SIZE, RENDER);
+            let (made, into) = (frame.made(), frame.room(2));
+            for n in 0..2 {
+                frame.shows(&shown(n), &is);
+                frame.records(&made, &into, n == 0);
+            }
+            for (n, picture) in into.iter().enumerate() {
+                let got = frame.greys(picture);
+                let places = (442..438 + shadow).flat_map(|y| (450..830).map(move |x| (x, y)));
+                let lit = places.clone().filter(|&(x, y)| got[(y * SIZE[0] as i32 + x) as usize] > 0.3).count();
+                println!("{format:?}, {} of 3, {step} a frame: {lit} of {} pixels of the shadow are lit road", n + 1, places.clone().count());
+                assert!(lit * 100 < places.count(), "{step} a frame: {lit} pixels of lit road in the shadow");
             }
         }
     }

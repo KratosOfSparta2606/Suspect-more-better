@@ -18,7 +18,7 @@
 //!   or [`QUAD_MASK_SHADER`] where the pipeline has no pixel program.
 //! * A **rectangle** list is three corners a rectangle, which D3D12 has no topology for ([`Rectangles`]).
 //! * **Joined pairs** of a mesh and a pixel program ([`super::joined`]), and formats the card does not have ([`super::formats`]).
-//! * **Blending into whole numbers** ([`blend`]).
+//! * **Blending into whole numbers** ([`blend`]), and on most of Intel's cards a colour target that is masked whole ([`held`]).
 //!
 //! What the driver's compiler made of a pipeline is kept on disk ([`super::compiled`]) and given back to it the next time.
 use std::cell::Cell;
@@ -684,6 +684,12 @@ impl Pipelines {
         &self.shared.device
     }
 
+    /// Whether the card is gone: then nothing can be made any more, and what fails for that says nothing of the pipeline.
+    pub(super) fn is_card_gone(&self) -> bool {
+        // SAFETY: a plain query.
+        unsafe { self.shared.device.GetDeviceRemovedReason() }.is_err()
+    }
+
     /// How much of what was to be kept could not be written.
     pub(crate) fn not_kept(&self) -> u64 {
         self.shared.compiled.as_ref().map_or(0, Compiled::not_written)
@@ -859,14 +865,24 @@ impl Shared {
             Pixel::MaskAlone => stages.push((Stage::Quad, &QUAD_MASK_BINDINGS)),
         }
         let rootsig::Signature { bytes, plan } = rootsig::build(&stages, inputs).map_err(|e| self.wrong(&programs, e))?;
-        let name = compiled::name(compiled::name(NAMELESS, &key(of, quad)), &bytes);
+        let mut name = compiled::name(compiled::name(NAMELESS, &key(of, quad)), &bytes);
+        if of.graphics.as_ref().is_some_and(|g| super::depth16::changes(g.depth_format.0 as u32)) {
+            // (Another pipeline than the one that may lie on disk under the engine's name.)
+            name = compiled::name(name, b"wide depth");
+        }
+        // (Without a program of the engine's for pixels there is no output a compiler could leave out.)
+        let spared = of.graphics.as_ref().filter(|_| of.pixel.is_some()).and_then(|g| held(&g.blend, &g.targets)).filter(|_| holds_masked());
+        if spared.is_some() {
+            // (The same.)
+            name = compiled::name(name, b"masked targets held");
+        }
         let (signature, plan) = self.signature(bytes, plan)?;
         let rectangles = if of.graphics.as_ref().is_some_and(|g| g.topology == TOPOLOGY_RECTANGLES) { Rectangles::GeometryStage } else { Rectangles::No };
         let lasting = stages.iter().all(|(_, b)| sampler_places::lasting(&b.static_samplers));
         if !lasting && !self.said.swap(true, Ordering::AcqRel) {
             tracing::warn!("PC renderer: {programs}: a sampler that is not in the list; such pipelines are compiled anew in every run");
         }
-        Ok((plan, Recipe { signature, programs, rectangles, graphics: of.graphics.as_ref().map(|g| self.state_of(g, quad)), name, lasting }))
+        Ok((plan, Recipe { signature, programs, rectangles, graphics: of.graphics.as_ref().map(|g| self.state_of(g, spared.as_ref().unwrap_or(&g.blend), quad)), name, lasting }))
     }
 
     fn wrong(&self, programs: &Programs, why: impl std::fmt::Display) -> String {
@@ -890,19 +906,25 @@ impl Shared {
         Ok((signature.clone(), plan))
     }
 
-    /// The engine's state as the card takes it.
-    fn state_of(&self, g: &Graphics, quad: bool) -> Graphics {
+    /// The engine's state as the card takes it, with `blended` for its blend state.
+    fn state_of(&self, g: &Graphics, blended: &D3D12_BLEND_DESC, quad: bool) -> Graphics {
         let mut targets = g.targets;
         for f in &mut targets.RTFormats {
             *f = self.formats.target(*f);
         }
+        let wide = super::depth16::changes(g.depth_format.0 as u32);
+        let mut rasterizer = g.rasterizer;
+        if wide {
+            rasterizer.DepthBias = super::depth16::bias(rasterizer.DepthBias);
+        }
         Graphics {
-            blend: blend(&g.blend, &g.targets),
+            blend: blend(blended, &g.targets),
             sample_mask: if quad { u32::MAX } else { g.sample_mask },
             inputs: g.inputs.iter().map(|i| Input { format: plain(i.format), ..i.clone() }).collect(),
             topology: if matches!(g.topology, TOPOLOGY_RECTANGLES | TOPOLOGY_QUADS) { D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE.0 } else { g.topology },
+            rasterizer,
             targets,
-            depth_format: plain(g.depth_format),
+            depth_format: if wide { DXGI_FORMAT_D32_FLOAT } else { plain(g.depth_format) },
             ..g.clone()
         }
     }
@@ -1079,9 +1101,24 @@ const GLASS: u64 = 0xcad3_ecfd_cdcf_2a7d;
 /// (clancy-larp, commit 905af51, GPL-3.0-or-later). We have not seen it: there is no such card here.
 const BROKEN_GLASS: u64 = 0xaad4_4729_dfb5_ab59;
 
-/// Whether the renderer's card goes without the pixel program `hash`; `blackwell`: it is an RTX 50.
-fn left_out(hash: u64, card: Option<Radeon>, blackwell: bool) -> bool {
-    hash == GLASS && matches!(card, Some(Radeon::Rdna2 | Radeon::Later)) || hash == BROKEN_GLASS && blackwell
+/// Whether the renderer's card goes without the pixel program `hash`; `whole`: without [`BROKEN_GLASS`] ([`glass_stays_whole`]).
+fn left_out(hash: u64, card: Option<Radeon>, whole: bool) -> bool {
+    hash == GLASS && matches!(card, Some(Radeon::Rdna2 | Radeon::Later)) || hash == BROKEN_GLASS && whole
+}
+
+/// What `SUSPECT_NATIVE_BROKEN_GLASS` asks for: `0` leaves [`BROKEN_GLASS`] out on any card, `1` on none; else RTX 50 cards go without.
+fn whole(asked: Option<&str>, blackwell: bool) -> bool {
+    match asked.map(str::trim) {
+        Some("0") => true,
+        Some("1") => false,
+        _ => blackwell,
+    }
+}
+
+/// Whether [`BROKEN_GLASS`] is left out here. (The variable is there to compare; it goes once RTX 50 owners have said which it is to be.)
+pub(super) fn glass_stays_whole() -> bool {
+    static ASKED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    whole(ASKED.get_or_init(|| std::env::var("SUSPECT_NATIVE_BROKEN_GLASS").ok()).as_deref(), card::is_blackwell())
 }
 
 /// By name, for a message.
@@ -1193,7 +1230,7 @@ impl Recipe {
         let own = Cell::new(false);
         let make = || {
             if self.is_left_out() {
-                return Err("AMD's driver does not come back from it on this card, so it is left out".into());
+                return Err("this card goes without it: its driver does not come back from it, or draws it wrong".into());
             }
             let (first, pixel, name, is) = self.code(pack, broken)?;
             own.set(is);
@@ -1251,7 +1288,7 @@ impl Recipe {
             Pixel::Of(p) => Some(p.hash),
             _ => None,
         });
-        pixel.is_some_and(|hash| left_out(hash, card::radeon(), card::is_blackwell())) || super::spared::left_out((first.stage == Stage::Mesh).then_some(first.hash), pixel)
+        pixel.is_some_and(|hash| left_out(hash, card::radeon(), glass_stays_whole())) || super::spared::left_out((first.stage == Stage::Mesh).then_some(first.hash), pixel)
     }
 
     /// Whether it would be that other form now.
@@ -1331,6 +1368,8 @@ impl Recipe {
     fn make_of(&self, device: &ID3D12Device2, first: &[u8], pixel: Option<&[u8]>, before: Option<&[u8]>) -> Result<ID3D12PipelineState, String> {
         #[cfg(test)]
         super::broken::tests::crash_on_purpose(&self.programs);
+        #[cfg(test)]
+        super::broken::tests::lose_the_card_on_purpose(device, &self.programs);
         // SAFETY: a description that is whole while this is asked.
         self.described(first, pixel, before, |desc| unsafe { device.CreatePipelineState(desc) })
     }
@@ -1486,6 +1525,46 @@ fn blend(engine: &D3D12_BLEND_DESC, targets: &D3D12_RT_FORMAT_ARRAY) -> D3D12_BL
     out
 }
 
+/// Whether a colour target the engine masks whole is written with what it holds, which is the same picture (`SUSPECT_NATIVE_MASKED_BLEND`: `0` or `1`): by
+/// itself on Intel's cards under Windows but the first kind. Intel's compiler leaves such an output of a pixel program that discards out, reads it all the
+/// same, and ends the game. After OreoFR (Mandy), GPL-3.0-or-later.
+fn holds_masked() -> bool {
+    card::spares_intel("SUSPECT_NATIVE_MASKED_BLEND", |kind| kind != card::Intel::First && !crate::panels::on_wine())
+}
+
+/// Every channel written, with nothing of the pixel program's and all of what is there.
+const HELD: D3D12_RENDER_TARGET_BLEND_DESC = D3D12_RENDER_TARGET_BLEND_DESC {
+    BlendEnable: windows::core::BOOL(1),
+    LogicOpEnable: windows::core::BOOL(0),
+    SrcBlend: D3D12_BLEND_ZERO,
+    DestBlend: D3D12_BLEND_ONE,
+    BlendOp: D3D12_BLEND_OP_ADD,
+    SrcBlendAlpha: D3D12_BLEND_ZERO,
+    DestBlendAlpha: D3D12_BLEND_ONE,
+    BlendOpAlpha: D3D12_BLEND_OP_ADD,
+    LogicOp: D3D12_LOGIC_OP_NOOP,
+    RenderTargetWriteMask: D3D12_COLOR_WRITE_ENABLE_ALL.0 as u8,
+};
+
+/// The engine's blend state with [`HELD`] for each colour target it masks whole; none where it masks none. (One of whole numbers cannot blend.)
+fn held(engine: &D3D12_BLEND_DESC, targets: &D3D12_RT_FORMAT_ARRAY) -> Option<D3D12_BLEND_DESC> {
+    let used = targets.NumRenderTargets.min(8) as usize;
+    let mut out = *engine;
+    if !engine.IndependentBlendEnable.as_bool() {
+        out.IndependentBlendEnable = true.into();
+        out.RenderTarget = [engine.RenderTarget[0]; 8];
+    }
+    let mut any = false;
+    for (t, &format) in out.RenderTarget.iter_mut().zip(&targets.RTFormats).take(used) {
+        if t.RenderTargetWriteMask == 0 && format != DXGI_FORMAT_UNKNOWN && !whole_numbers(format) {
+            (*t, any) = (HELD, true);
+        }
+    }
+    // (Nothing is drawn behind the last, and the one state of all may have a second output there, which is refused: see [`blend`].)
+    out.RenderTarget[used..].iter_mut().for_each(|t| t.BlendEnable = false.into());
+    any.then_some(out)
+}
+
 /// Everything a pipeline is made of, in bytes: the same bytes are the same pipeline. The structures are taken apart without a rest, so
 /// that a field added to one of them is missed here by the compiler and not by the game.
 pub(super) fn key(p: &Pipeline, quad: bool) -> Vec<u8> {
@@ -1582,6 +1661,8 @@ pub(crate) mod tests {
         assert!(![(BROKEN_GLASS, None, false), (BROKEN_GLASS, Some(Radeon::Later), false), (BROKEN_GLASS + 1, None, true), (GLASS, None, true)]
             .into_iter()
             .any(|(hash, card, blackwell)| left_out(hash, card, blackwell)));
+        // And whoever compares has it either way, on any card.
+        assert_eq!([None, Some("0"), Some("1 "), Some("x")].map(|asked| [whole(asked, true), whole(asked, false)]), [[true, false], [true; 2], [false; 2], [true, false]]);
     }
 
     #[test]
@@ -1609,6 +1690,40 @@ pub(crate) mod tests {
         each.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_INV_SRC1_ALPHA;
         assert_eq!(enabled(&blend(&each, &drawing_to(&[COLOUR]))), [true, false, false, false, false, false, false, false]);
         assert_eq!(blend(&each, &drawing_to(&[COLOUR, COLOUR])), each);
+    }
+
+    #[test]
+    fn a_target_masked_whole_is_written_with_what_it_holds() {
+        use super::super::card::{Intel, TEST_INTEL};
+        const COLOUR: DXGI_FORMAT = DXGI_FORMAT_R8G8B8A8_UNORM;
+        let on = [None, Some(Intel::First), Some(Intel::Second), Some(Intel::Other)].map(|kind| {
+            TEST_INTEL.set(kind);
+            let on = holds_masked();
+            TEST_INTEL.set(None);
+            on
+        });
+        assert_eq!(on, [false, false, true, true]);
+        let all = drawing_to(&[COLOUR, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8_UINT, DXGI_FORMAT_UNKNOWN]);
+        let mut b = state().blend;
+        b.RenderTarget[0].SrcBlend = D3D12_BLEND_SRC_ALPHA;
+        assert_eq!(held(&b, &all), None, "none is masked");
+        // One state for all: the two that can blend hold what they have; whole numbers, no target and those behind the last are not written, as before.
+        b.RenderTarget[0].RenderTargetWriteMask = 0;
+        let out = held(&b, &all).expect("two of them");
+        assert!(out.IndependentBlendEnable.as_bool());
+        assert_eq!(out.RenderTarget[..2], [HELD; 2]);
+        assert_eq!(out.RenderTarget[2..], [b.RenderTarget[0]; 6]);
+        assert_eq!(blend(&out, &all), out, "and the card takes it so");
+        assert_eq!(held(&b, &drawing_to(&[DXGI_FORMAT_R8_UINT])), None);
+        // A state each: the masked one alone.
+        let mut each = D3D12_BLEND_DESC { IndependentBlendEnable: true.into(), RenderTarget: [b.RenderTarget[0]; 8], ..b };
+        each.RenderTarget[0].RenderTargetWriteMask = 15;
+        let out = held(&each, &all).expect("the second");
+        assert_eq!((out.RenderTarget[0], out.RenderTarget[1]), (each.RenderTarget[0], HELD));
+        // With a second output of the pixel program nothing behind the only target blends.
+        (b.RenderTarget[0].BlendEnable, b.RenderTarget[0].DestBlend) = (true.into(), D3D12_BLEND_INV_SRC1_COLOR);
+        let out = held(&b, &drawing_to(&[COLOUR])).expect("the only one");
+        assert!(out.RenderTarget[0] == HELD && out.RenderTarget[1..].iter().all(|t| !t.BlendEnable.as_bool()));
     }
 
     /// Whatever is changed in a description, another pipeline comes of it.
@@ -2151,6 +2266,30 @@ pub(crate) mod tests {
         assert_eq!(run(&[2]), (1, 1));
         println!("{} bytes a pipeline", first.len());
         let _ = std::fs::remove_dir_all(&at);
+    }
+
+    /// Where a masked target is held, the pipeline is another one and is kept under a name of its own. Every other stays as it was.
+    #[test]
+    fn a_pipeline_that_holds_a_masked_target_has_a_name_of_its_own() {
+        use super::super::card::{Intel, TEST_INTEL};
+        let (Some(device), Some(pack)) = (device(), small_pack("masked")) else { return };
+        let pipelines = Pipelines::new(&device, pack, 0).unwrap();
+        let of = |pixel, mask, kind| {
+            let mut g = Graphics { targets: drawing_to(&[DXGI_FORMAT_R8G8B8A8_UNORM]), ..depth_alone() };
+            g.blend.RenderTarget[0].RenderTargetWriteMask = mask;
+            TEST_INTEL.set(kind);
+            let recipe = pipelines.shared.recipe(&described(V_TRIANGLE, pixel, g), false);
+            TEST_INTEL.set(None);
+            let recipe = recipe.unwrap().1;
+            (recipe.name, recipe.graphics.unwrap().blend)
+        };
+        let usual = of(Some(P_TAKING), 0, None);
+        assert_eq!(of(Some(P_TAKING), 0, Some(Intel::First)), usual);
+        let spared = of(Some(P_TAKING), 0, Some(Intel::Second));
+        assert!(spared.0 != usual.0 && spared.1.RenderTarget[0] == HELD && usual.1.RenderTarget[0] != HELD);
+        for (pixel, mask) in [(Some(P_TAKING), 15), (None, 0)] {
+            assert_eq!(of(pixel, mask, Some(Intel::Second)), of(pixel, mask, None), "nothing is masked, or no program of the engine's writes it");
+        }
     }
 
     /// D3D12's own checks work on the software device as on the card: what the runs over the game's pipelines there are worth.

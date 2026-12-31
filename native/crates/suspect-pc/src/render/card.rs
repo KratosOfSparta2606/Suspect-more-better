@@ -64,10 +64,43 @@ impl Radeon {
     }
 }
 
+/// Intel's cards by what their driver has to be spared. (After OreoFR (Mandy), GPL-3.0-or-later.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Intel {
+    /// The Arc A series, and the graphics of a Core Ultra 100 or 200H on the same driver.
+    First,
+    /// The Arc B series, and the graphics of a Core Ultra 200V.
+    Second,
+    /// Every other.
+    Other,
+}
+
+impl Intel {
+    fn of(vendor: u32, device: u32) -> Option<Intel> {
+        (vendor == 0x8086).then_some(match device & 0xff00 {
+            0x5600 | 0x7d00 => Intel::First,
+            0xe200 | 0x6400 => Intel::Second,
+            _ => Intel::Other,
+        })
+    }
+}
+
 static RADEON: OnceLock<Option<Radeon>> = OnceLock::new();
+static RDNA3: OnceLock<bool> = OnceLock::new();
 static RDNA4: OnceLock<bool> = OnceLock::new();
-static INTEL: OnceLock<bool> = OnceLock::new();
+static INTEL: OnceLock<Option<Intel>> = OnceLock::new();
 static BLACKWELL: OnceLock<bool> = OnceLock::new();
+
+/// Whether a card's maker and number are those of an RX 7000 card, or of one inside a processor of that time. (More than [`Radeon::Rdna3`] has: that one
+/// runs a program the others stop in, and nobody has seen it run on these. The numbers are Xiaohu Native's, GPL-3.0-or-later.)
+fn rdna3(vendor: u32, device: u32) -> bool {
+    vendor == 0x1002 && matches!(device, 0x73f0 | 0x7440..=0x749f | 0x1114 | 0x150e | 0x1586 | 0x15bf | 0x15c8 | 0x164f | 0x1900..=0x1902)
+}
+
+/// Whether the renderer's card is one of those. (None is until there is one.)
+pub(super) fn is_rdna3() -> bool {
+    RDNA3.get().copied().unwrap_or(false)
+}
 
 /// Whether a card's maker and number are those of an RX 9000 card.
 fn rdna4(vendor: u32, device: u32) -> bool {
@@ -81,7 +114,33 @@ pub(super) fn is_rdna4() -> bool {
 
 /// Whether the renderer's card is Intel's. (None is until there is one.)
 pub(super) fn is_intel() -> bool {
-    INTEL.get().copied().unwrap_or(false)
+    intel().is_some()
+}
+
+/// Which of Intel's cards the renderer's is, if it is one. (None is until there is one.)
+pub(super) fn intel() -> Option<Intel> {
+    #[cfg(test)]
+    if let Some(kind) = TEST_INTEL.get() {
+        return Some(kind);
+    }
+    INTEL.get().copied().flatten()
+}
+
+/// Whether something Intel's driver is spared is on: what its switch says (`0` or `1`), else whether it is `usual` for the renderer's card.
+pub(super) fn spares_intel(switch: &str, usual: impl Fn(Intel) -> bool) -> bool {
+    match std::env::var(switch).as_deref().map(str::trim) {
+        Ok("0") => false,
+        Ok("1") => true,
+        _ => intel().is_some_and(usual),
+    }
+}
+
+/// Memory of commands of our own that the card is through with goes, but not on Intel's cards: an Arc B580 stopped, reading its driver's own memory,
+/// once an allocator that other lists had followed was released. (Those of the frames' lists are kept on every card: [`super::submit`].)
+pub(super) fn through_with<T>(commands: T) {
+    if is_intel() {
+        std::mem::forget(commands);
+    }
 }
 
 /// Whether the renderer's card is one of NVIDIA's RTX 50 series. (None is until there is one.)
@@ -93,6 +152,8 @@ pub(super) fn is_blackwell() -> bool {
 thread_local! {
     /// What [`radeon`] says on this thread (tests).
     pub(super) static TEST_RADEON: std::cell::Cell<Option<Radeon>> = const { std::cell::Cell::new(None) };
+    /// What [`intel`] says on this thread (tests).
+    pub(super) static TEST_INTEL: std::cell::Cell<Option<Intel>> = const { std::cell::Cell::new(None) };
 }
 
 /// Which of AMD's cards the renderer's is, if it is one. (Nobody's until there is one.)
@@ -387,6 +448,7 @@ fn device_of(card: &IDXGIAdapter1) -> Result<ID3D12Device, String> {
     let mut device: Option<ID3D12Device> = None;
     // SAFETY: a plain creation.
     unsafe { D3D12CreateDevice(card, D3D_FEATURE_LEVEL_12_0, &mut device) }.map_err(|e| {
+        super::prepare::no_device(e.code());
         let why = err("no Direct3D 12 device")(e.clone());
         // (The program names the runtime it wants: `system::program`.)
         if e.code().0 == NO_RUNTIME { format!("{why} (the folder D3D12 with Microsoft's D3D12Core.dll belongs beside the program)") } else { why }
@@ -462,10 +524,13 @@ pub(super) fn make() -> Result<(), String> {
         };
         tracing::info!("PC renderer: the card: {name}, {} MiB, driver {version}; {can:x?}", said.DedicatedVideoMemory >> 20);
         renewed::drawn_with(said.VendorId, &name, driver, crate::panels::on_wine());
+        RDNA3.get_or_init(|| rdna3(said.VendorId, said.DeviceId));
         RDNA4.get_or_init(|| rdna4(said.VendorId, said.DeviceId));
-        INTEL.get_or_init(|| said.VendorId == 0x8086);
+        if let Some(kind) = *INTEL.get_or_init(|| Intel::of(said.VendorId, said.DeviceId)) {
+            tracing::info!("PC renderer: one of Intel's cards ({kind:?}, {:#06x}): made for with the care its driver wants", said.DeviceId);
+        }
         if *BLACKWELL.get_or_init(|| said.VendorId == driver_profile::NVIDIA && super::mfg::classify_adapter_description(&name) == super::mfg::Arch::Blackwell) {
-            tracing::info!("PC renderer: an RTX 50: it goes without the pass for glass that breaks, which stops such cards");
+            tracing::info!("PC renderer: an RTX 50: without the pass for glass that breaks, which stops such cards: {}", super::pipelines::glass_stays_whole());
         }
         if let Some(kind) = *RADEON.get_or_init(|| Radeon::of(said.VendorId, said.DeviceId)) {
             tracing::info!("PC renderer: one of AMD's cards ({kind:?}, {:#06x}): made for with the care its driver wants", said.DeviceId);
@@ -479,6 +544,15 @@ pub(super) fn make() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn intels_cards_are_told_apart() {
+        let of = |device| Intel::of(0x8086, device);
+        assert_eq!([0x56a0, 0x56a5, 0x7d55].map(of), [Some(Intel::First); 3], "an A770, an A380, a Core Ultra 7 155H");
+        assert_eq!([0xe20b, 0x64a0].map(of), [Some(Intel::Second); 2], "a B580, a Core Ultra 7 258V");
+        assert_eq!(of(0x9a49), Some(Intel::Other));
+        assert!([0x10de, 0x1002, 0].iter().all(|&maker| Intel::of(maker, 0xe20b).is_none()));
+    }
 
     #[test]
     fn a_card_that_is_not_enough_is_told_all_it_lacks() {
@@ -506,6 +580,9 @@ mod tests {
         assert_eq!([0x744c, 0x73f0].map(of), [Some(Radeon::Rdna3); 2]);
         assert_eq!([0x7550, 0x7590, 0x15bf].map(of), [Some(Radeon::Later); 3]);
         assert_eq!(Radeon::of(0x10de, 0x73df), None);
+        assert!([0x744c, 0x73f0, 0x7440, 0x749f, 0x15bf, 0x1902].iter().all(|d| rdna3(0x1002, *d)));
+        assert!(![0x73df, 0x743f, 0x74a0, 0x7550, 0x1903].iter().any(|d| rdna3(0x1002, *d)) && !rdna3(0x10de, 0x744c));
+        assert!((0..0x1_0000).all(|d| of(d) != Some(Radeon::Rdna3) || rdna3(0x1002, d)));
         assert!([0x7550, 0x7551, 0x7590].iter().all(|d| rdna4(0x1002, *d)));
         assert!(![0x73df, 0x744c, 0x15bf].iter().any(|d| rdna4(0x1002, *d)) && !rdna4(0x10de, 0x7550));
     }

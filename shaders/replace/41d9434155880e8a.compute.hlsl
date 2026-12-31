@@ -149,6 +149,7 @@
 
 #include "thirds.hlsli"
 #include "view_heap_layout.hlsli"
+#include "heap_counts.hlsli"
 
 static uint _591;
 
@@ -8544,7 +8545,7 @@ void comp_main()
                     uint _15807 = _15788 * 4u;
                     uint tl_169_352 = table_lists.Load<uint>(((((_169 + 352u) >> 5u) << 2u) >> 2u) * 4 + 0);
                     uint s_169_352 = min(tl_169_352, NULL_SLOT);
-                    RWByteAddressBuffer h_RWByteAddressBuffer_169_352 = heap_RWByteAddressBuffer(s_169_352);
+                    HEAP_COUNTS_VIEW h_RWByteAddressBuffer_169_352 = HEAP_COUNTS(heap_RWByteAddressBuffer, s_169_352);
                     uint sh_169_352 = view_shifts.Load<uint>((min((min(tl_169_352, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0);
                     uint _15821 = _15807 + sh_169_352;
                     uint _15829;
@@ -8590,7 +8591,7 @@ void comp_main()
                     uint _15868 = _15849 * 4u;
                     uint tl_169_480 = table_lists.Load<uint>(((((_169 + 480u) >> 5u) << 2u) >> 2u) * 4 + 0);
                     uint s_169_480 = min(tl_169_480, NULL_SLOT);
-                    RWByteAddressBuffer h_RWByteAddressBuffer_169_480 = heap_RWByteAddressBuffer(s_169_480);
+                    HEAP_COUNTS_VIEW h_RWByteAddressBuffer_169_480 = HEAP_COUNTS(heap_RWByteAddressBuffer, s_169_480);
                     uint sh_169_480 = view_shifts.Load<uint>((min((min(tl_169_480, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0);
                     uint _15882 = _15868 + sh_169_480;
                     uint _15890;

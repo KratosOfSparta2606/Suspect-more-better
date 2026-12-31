@@ -22,7 +22,7 @@ use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIFac
 use windows::Win32::System::Memory::{MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, VirtualAlloc, VirtualFree};
 use windows::core::{Interface, w};
 
-use super::card::Radeon;
+use super::card::{Intel, Radeon};
 use super::fast::Sum;
 use super::field::{ALIGN, Field};
 use super::mapper::Mapper;
@@ -88,6 +88,14 @@ fn as_asked() -> bool {
     })
 }
 
+/// Whether structures of geometry that are brought up to date later are built to be built fast, not to be traced fast as the engine asks: on Intel's cards
+/// under Windows but the first kind. An Arc B580 is reported to have stopped updating one made to be traced fast. What rays hit is the same.
+/// After OreoFR (Mandy), GPL-3.0-or-later.
+fn fast_updates() -> bool {
+    static WINDOWS: OnceLock<bool> = OnceLock::new();
+    super::card::intel().is_some_and(|kind| kind != Intel::First) && *WINDOWS.get_or_init(|| !crate::panels::on_wine())
+}
+
 impl Inputs {
     /// A structure of this kind rays go through without hitting anything. (Rays that begin in one of geometry can take the card down.)
     pub(super) fn of_nothing(kind: u32) -> Inputs {
@@ -100,9 +108,12 @@ impl Inputs {
     }
 
     /// The flags for the card's builder. Rays go through the structures of instances many times a frame, and they are small: they are built to
-    /// be traced fast, not to be built fast.
+    /// be traced fast, not to be built fast. (The first build and each update ask here, so they are of one kind, as D3D12 wants it.)
     pub(super) fn wanted(&self) -> u32 {
         let flags = self.flags & KNOWN & !PERFORM_UPDATE;
+        if self.kind != TOP && flags & ALLOW_UPDATE != 0 && flags & FAST_TRACE != 0 && fast_updates() {
+            return flags & !FAST_TRACE | FAST_BUILD;
+        }
         if self.kind == TOP && flags & FAST_BUILD != 0 && !as_asked() { flags & !FAST_BUILD | FAST_TRACE } else { flags }
     }
 
@@ -206,6 +217,12 @@ impl Geometry {
         };
         let all = if self.of_triangles() { u64::from(corners) } else { self.0[1] };
         [of_numbers, all * self.stride()]
+    }
+
+    /// Of [`Self::bytes`], what lies behind the last corner (or box) and is another thing's: a place, a colour.
+    pub(super) fn behind_the_last(&self) -> u64 {
+        // shortcut: 12 bytes for a corner of any format, some have 4 or 8; by the format once the log names one that lies whole all the same.
+        self.stride().saturating_sub(if self.of_triangles() { 12 } else { 24 })
     }
 
     /// For the card: `places` are where it is moved to, its corners' numbers and its corners (or boxes), the way the card takes them.
@@ -333,6 +350,8 @@ pub(crate) struct Rays {
     programs: [ID3D12PipelineState; 4],
     /// A structure with no instances, for programs whose own is not there.
     pub(super) nothing: u64,
+    /// Its memory, where it has some of its own ([`empty`]).
+    _nothing: Option<ID3D12Resource>,
     /// The bytes a structure without geometry takes.
     pub(super) least: u64,
     /// The card can build structures at all.
@@ -473,12 +492,15 @@ impl Rays {
         unsafe { std::ptr::write_bytes(places.cpu as *mut u8, 0xff, places.bytes as usize) };
         let least = if builds { ask(&own, &inputs(BOTTOM, FAST_TRACE, 0, 0, &[]))[0] } else { NOBODY };
         // (Without builds an address with memory behind it, which no program looks at.)
-        let nothing = if builds { empty(device, &own, &queue, &structures, mapper)? } else { structures.va + structures.take(NOBODY)? };
+        // (Of its own on Intel's cards: one of the changes behind which an Arc B580 no longer stopped, found by OreoFR (Mandy), GPL-3.0-or-later.)
+        let apart = super::card::spares_intel("SUSPECT_NATIVE_RAYS_EMPTY_APART", |_| true);
+        let (nothing, memory) = if builds { empty(device, &own, &queue, &structures, mapper, apart)? } else { (structures.va + structures.take(NOBODY)?, None) };
         // (The first of the pool is nobody's and stays noughts: where a program is led there, no triangle is found.)
         pool.take(ALIGN)?;
         Ok(Rays {
             device: own,
             nothing,
+            _nothing: memory,
             least,
             on: tier >= D3D12_RAYTRACING_TIER_1_1.0 && super::light::rays(),
             builds,
@@ -916,11 +938,27 @@ fn of_nvidia(device: &ID3D12Device) -> bool {
 /// What a structure takes on a card that builds none: the engine keeps memory for it, and nobody ever fills or reads it.
 const NOBODY: u64 = 1024;
 
-/// Builds a structure without instances, and waits for it: its address.
-fn empty(device: &ID3D12Device, own: &ID3D12Device5, queue: &ID3D12CommandQueue, structures: &Field, mapper: &Mapper) -> Result<u64, String> {
+/// A buffer for one structure alone.
+fn structure_buffer(device: &ID3D12Device, bytes: u64) -> Result<ID3D12Resource, String> {
+    let desc = super::space::buffer_desc(bytes, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+    let mut made: Option<ID3D12Resource> = None;
+    // SAFETY: a plain creation.
+    unsafe { device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, None, &mut made) }
+        .map_err(err("a buffer for a structure"))?;
+    made.ok_or_else(|| "no buffer for a structure".to_owned())
+}
+
+/// Builds a structure without instances, and waits for it: its address, and its memory where that is its own (`apart`).
+fn empty(device: &ID3D12Device, own: &ID3D12Device5, queue: &ID3D12CommandQueue, structures: &Field, mapper: &Mapper, apart: bool) -> Result<(u64, Option<ID3D12Resource>), String> {
     let of = inputs(TOP, FAST_TRACE, 0, 0, &[]);
     let [bytes, notes, _] = ask(own, &of);
-    let at = structures.va + structures.take(bytes)?;
+    let memory = if apart { Some(structure_buffer(device, bytes)?) } else { None };
+    let at = match &memory {
+        // SAFETY: a live buffer.
+        Some(memory) => unsafe { memory.GetGPUVirtualAddress() },
+        None => structures.va + structures.take(bytes)?,
+    };
     let scratch = own_buffer(device, notes)?;
     // SAFETY: a list of our own with one build into memory of ours, run to its end before anything of it goes.
     unsafe {
@@ -933,6 +971,9 @@ fn empty(device: &ID3D12Device, own: &ID3D12Device5, queue: &ID3D12CommandQueue,
             ScratchAccelerationStructureData: scratch.GetGPUVirtualAddress(),
         };
         list.BuildRaytracingAccelerationStructure(&desc, None);
+        if apart {
+            barrier(&list);
+        }
         list.Close().map_err(err("the empty structure's list"))?;
         mapper.before(queue)?;
         queue.ExecuteCommandLists(&[Some(list.cast().map_err(err("a list"))?)]);
@@ -940,8 +981,9 @@ fn empty(device: &ID3D12Device, own: &ID3D12Device5, queue: &ID3D12CommandQueue,
         queue.Signal(&fence, 1).map_err(err("a signal"))?;
         fence.SetEventOnCompletion(1, Default::default()).map_err(err("a wait"))?;
         device.GetDeviceRemovedReason().map_err(err("the card, after an empty structure"))?;
+        super::card::through_with((allocator, list));
     }
-    Ok(at)
+    Ok((at, memory))
 }
 
 #[cfg(test)]

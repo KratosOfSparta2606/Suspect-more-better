@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use suspect_formats::texture::Layout;
@@ -27,6 +27,7 @@ use super::limit;
 use super::slow::{self, On};
 use super::space::buffer_desc;
 use crate::d3d::err;
+use crate::system::pieces;
 
 /// Steps in which memory is dealt out: to textures whose finest level is small, and to all others.
 const STEP: [u64; 2] = [4 << 10, 64 << 10];
@@ -66,6 +67,14 @@ const MANY: usize = 256;
 /// So many lists are on their way at most; what comes meanwhile goes into the next one together. (Some drivers are through with no more than about 200
 /// lists a second, however little is in them: with one for each texture thousands wait there, and textures come many seconds late.)
 const FLYING: usize = 3;
+/// The same where every list that goes out has the kernel look at all of the title's memory that is open ([`pieces::later`]): there many small ones cost
+/// more than they save, and what waits meanwhile goes together.
+const FLYING_WHERE_DEAR: usize = 1;
+fn flying() -> usize {
+    static ASKED: OnceLock<Option<usize>> = OnceLock::new();
+    let asked = ASKED.get_or_init(|| std::env::var("SUSPECT_NATIVE_PC_FILES_LISTS").ok().and_then(|n| n.trim().parse().ok()).filter(|n| (1..=16).contains(n)));
+    asked.unwrap_or(if pieces::later() { FLYING_WHERE_DEAR } else { FLYING })
+}
 /// Where the card wants a level's rows to begin.
 const PLACEMENT: u64 = D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT as u64;
 const PITCH: u32 = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;
@@ -1893,10 +1902,10 @@ impl Worker {
         // (What the card is through with makes room for more. A card that is gone says it is through with everything.)
         // SAFETY: a plain query.
         self.land(card, unsafe { card.fence.GetCompletedValue() }, done);
-        while self.flights.len() < FLYING + usize::from(!lock(&card.jobs).first.is_empty()) {
+        while self.flights.len() < flying() + usize::from(!lock(&card.jobs).first.is_empty()) {
             // (Snapshots of evicted textures go ahead of the rest, so their VRAM comes back soon.)
             let first_jobs = !lock(&card.jobs).first.is_empty();
-            if !first_jobs && !card.captures_empty() && self.flights.len() < FLYING {
+            if !first_jobs && !card.captures_empty() && self.flights.len() < flying() {
                 let captures = card.next_captures();
                 let mut ready = Vec::with_capacity(captures.len());
                 for cap in captures {
@@ -1983,7 +1992,7 @@ impl Worker {
             }
         }
         // (What only tidies up does not get in the way of who stands still.)
-        if self.flights.len() < 2 && card.waited.load(Relaxed) == 0 {
+        if self.flights.len() < flying().min(2) && card.waited.load(Relaxed) == 0 {
             self.moves(card);
         }
         // SAFETY: a plain query. (A card that is gone says it is through with everything.)

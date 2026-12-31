@@ -69,6 +69,7 @@
 // - Which scene the two views are: the views file places them; what the title builds there is not read here.
 
 #include "view_heap_layout.hlsli"
+#include "heap_counts.hlsli"
 
 static uint _592;
 static bool _13229;
@@ -2807,7 +2808,7 @@ void comp_main()
                     uint _12095 = asuint(asfloat(view_shifts.Load<uint>((min((min(_12087, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                     uint _12096 = _12082 + _12095;
                     uint _12104;
-                    heap_RWByteAddressBuffer(min(_12087, NULL_SLOT)).InterlockedAdd((min(((_12096 < _12095) ? _12082 : _12096), 2147483584u) >> 2u) * 4 + 0, _12070, _12104);
+                    HEAP_COUNTS(heap_RWByteAddressBuffer, min(_12087, NULL_SLOT)).InterlockedAdd((min(((_12096 < _12095) ? _12082 : _12096), 2147483584u) >> 2u) * 4 + 0, _12070, _12104);
                 }
             }
             _12062 = 1u ^ uint(_12065);

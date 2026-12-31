@@ -120,6 +120,7 @@
 
 #include "thirds.hlsli"
 #include "view_heap_layout.hlsli"
+#include "heap_counts.hlsli"
 
 static uint _31330;
 
@@ -11998,7 +11999,7 @@ void comp_main()
                     uint _29492;
                     uint tl_171_352 = _50.Load<uint>(((((_171 + 352u) >> 5u) << 2u) >> 2u) * 4 + 0);
                     uint s_171_352 = min(tl_171_352, NULL_SLOT);
-                    RWByteAddressBuffer h_uav_raw_171_352 = heap_uav_raw(s_171_352);
+                    HEAP_COUNTS_VIEW h_uav_raw_171_352 = HEAP_COUNTS(heap_uav_raw, s_171_352);
                     uint sh_171_352 = view_shifts.Load<uint>(min(s_171_352, 2097151u) * 4);
                     h_uav_raw_171_352.InterlockedAdd(shifted_by(sh_171_352, (min((_29462 * 4u), 2147483584u) >> 2u) * 4 + 0), _29469, _29492);
                 }
@@ -12042,7 +12043,7 @@ void comp_main()
                     uint _29542;
                     uint tl_171_480 = _50.Load<uint>(((((_171 + 480u) >> 5u) << 2u) >> 2u) * 4 + 0);
                     uint s_171_480 = min(tl_171_480, NULL_SLOT);
-                    RWByteAddressBuffer h_uav_raw_171_480 = heap_uav_raw(s_171_480);
+                    HEAP_COUNTS_VIEW h_uav_raw_171_480 = HEAP_COUNTS(heap_uav_raw, s_171_480);
                     uint sh_171_480 = view_shifts.Load<uint>(min(s_171_480, 2097151u) * 4);
                     h_uav_raw_171_480.InterlockedAdd(shifted_by(sh_171_480, (min((_29512 * 4u), 2147483584u) >> 2u) * 4 + 0), _29519, _29542);
                 }

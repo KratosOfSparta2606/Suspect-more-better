@@ -25,11 +25,13 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
 use windows::Win32::Graphics::Direct3D12::ID3D12Device;
+use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_DRIVER_INTERNAL_ERROR};
 use windows::Win32::Security::SECURITY_ATTRIBUTES;
 use windows::Win32::System::Memory::{
     CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, PAGE_READWRITE, UnmapViewOfFile,
 };
 use windows::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+use windows::core::HRESULT;
 
 use super::ahead::{Wanted, in_order};
 use super::broken::{self, InHand};
@@ -88,8 +90,9 @@ struct Ready {
 
 impl Ready {
     /// (2 did not know which pipelines fade in a first start, 4 not all of them: [`super::ahead::in_order`]. 3 was also said where Windows kept nothing: [`super::finished`].
-    /// 5 did not notice that twenty of [`super::renewed`]'s programs are the pack's own again.)
-    const TAG: &[u8; 8] = b"HPCDONE6";
+    /// 5 did not notice that twenty of [`super::renewed`]'s programs are the pack's own again. 6 was also said where the card had been lost on the way:
+    /// nothing behind that was made. So every start looks once more, which takes seconds; only what is missing is made.)
+    const TAG: &[u8; 8] = b"HPCDONE7";
 
     /// `head`: names the card and what belongs to it ([`compiled::card`]). `files`: a file that is another one has another length or time.
     fn new(folder: &Path, program: &Path, head: &[u8], files: &[PathBuf]) -> Ready {
@@ -479,20 +482,52 @@ impl Runs {
         self.shown
     }
 
-    /// One crashed that was so far; `listed` pipelines were found to be the cause by now. Whether to start another.
-    fn again(&mut self, now: Far, listed: u32) -> bool {
+    /// One crashed that was so far; `listed` pipelines were found to be the cause by now. Whether to start another. `lost`: it lost the card. (One that is
+    /// lost whatever is made would else have one pipeline after the other listed, and that is no way forward.)
+    fn again(&mut self, now: Far, listed: u32, lost: bool) -> bool {
         self.crashes += 1;
-        self.idle = if now.made > 0 || listed > self.listed { 0 } else { self.idle + 1 };
+        self.idle = if now.made > 0 || !lost && listed > self.listed { 0 } else { self.idle + 1 };
         (self.listed, self.made, self.done) = (listed, self.made + now.made, self.done + now.done);
         self.crashes < Self::MOST && self.idle < Self::IDLE
     }
 }
 
-/// Whether a process that ended so crashed: Windows ended it for an error (0xc...). One that was ended from outside, or ended itself, has another code;
-/// a console that was closed and a session that ends have these three.
+/// With this a process ends whose card is gone. Nothing can be made any more then, and every pipeline that is left fails at once: they are left to another
+/// process. (`apps/suspect` waits as long. DXGI_ERROR_DEVICE_RESET and not DEVICE_REMOVED: with that AMD's compiler ends a process, see [`crashed`], and then
+/// a pipeline is to blame.) After underlight3d (Mandy), GPL-3.0-or-later; the idea is Coroq's.
+const CARD_LOST: u32 = 0x887a_0007;
+/// So long the next process waits then, for Windows takes some seconds to start a driver again...
+const AFTER_A_LOSS: Duration = if cfg!(test) { Duration::from_millis(100) } else { Duration::from_secs(5) };
+
+/// ...and longer each time none was made (`idle` in a row).
+fn rest(idle: u32) -> Duration {
+    AFTER_A_LOSS * 2u32.pow(idle.min(3))
+}
+
+fn lost_the_card(ended: ExitStatus) -> bool {
+    ended.code().is_some_and(|code| code as u32 == CARD_LOST)
+}
+
+/// Whether a card that gives no device has only lost its driver for now.
+fn is_away(why: HRESULT) -> bool {
+    [DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_DRIVER_INTERNAL_ERROR].contains(&why)
+}
+
+/// A card gives no device. In a process that only compiles, where the card has just been lost: it ends, and another one asks later. (It would go on with the
+/// PC's other card, and what is on disk for this one would be gone.)
+pub(super) fn no_device(why: HRESULT) {
+    if only_compiles().is_some() && is_away(why) {
+        tracing::warn!("PC renderer: the graphics card is not back yet ({why:?}): this process ends, and another one asks again");
+        gone(CARD_LOST);
+    }
+}
+
+/// Whether a process that ended so crashed: Windows ended it for an error (0xc...), or AMD's compiler did, with 3, 0x80000003 or 0x887a0005 (as Xiaohu
+/// Native 4.1.2 has found). One that was ended from outside, or ended itself, has another code; a console that was closed and a session that ends have
+/// these three.
 fn crashed(ended: ExitStatus) -> bool {
     const FROM_OUTSIDE: [u32; 3] = [0xc000_013a, 0xc000_0142, 0xc000_026b];
-    ended.code().is_some_and(|code| code as u32 >> 30 == 3 && !FROM_OUTSIDE.contains(&(code as u32)))
+    ended.code().is_some_and(|code| (code as u32 >> 31 == 1 || code == 3) && !FROM_OUTSIDE.contains(&(code as u32)))
 }
 
 /// Has another process compile ([`compile_everything`]), and one more when that crashes ([`Runs`]). `look` gets how far it is, again and again, and says
@@ -515,13 +550,22 @@ fn by_another(mut other: Command, look: &mut dyn FnMut(Far) -> bool) -> Result<(
         match other.try_wait() {
             Ok(None) => {}
             Ok(Some(ended)) if stopped.is_none() && !hung && crashed(ended) => {
-                let far = sheet.far();
-                if !runs.again(far, sheet.listed.load(Acquire)) {
-                    tracing::warn!("PC renderer: the process that compiles crashed {} times, now with {ended}; it is not started again", runs.crashes);
+                let (far, lost) = (sheet.far(), lost_the_card(ended));
+                let how = if lost { "lost the graphics card" } else { "crashed" };
+                if !runs.again(far, sheet.listed.load(Acquire), lost) {
+                    tracing::warn!("PC renderer: the process that compiles {how} ({ended}); after {} such ends it is not started again", runs.crashes);
                     break ended;
                 }
-                tracing::warn!("PC renderer: the process that compiles crashed ({ended}) when it had made {} of {}; another one goes on", far.made, far.missing);
+                tracing::warn!("PC renderer: the process that compiles {how} ({ended}) when it had made {} of {}; another one goes on", far.made, far.missing);
                 sheet.is(Far::default());
+                let since = Instant::now();
+                while lost && since.elapsed() < rest(runs.idle) {
+                    if !look(runs.shown) {
+                        // (Nobody wants to wait any more, and none runs that would have to stop.)
+                        return Ok((false, Vec::new()));
+                    }
+                    std::thread::sleep(LOOK);
+                }
                 (heard, last) = (Instant::now(), Far::default());
                 other = start()?;
             }
@@ -615,11 +659,13 @@ impl ByGame {
 
 /// Compiles everything that is missing. This is all such a process does; behind [`super::card`].
 pub fn compile_everything(places: &Places, threads: usize) -> Result<(), String> {
-    tracing::info!("PC renderer: this process compiles on {threads} threads ({COMPILES}={})", std::env::var(COMPILES).unwrap_or_default());
-    filling::watch(Memory::is_too_much);
+    let asked = std::env::var(COMPILES).unwrap_or_default();
     let card::Card { device, graphics, .. } = card::get().ok_or("PC renderer: there is no device")?;
+    let threads = if matches!(Workers::of_word(&asked), Some(Workers::Auto)) { filling::with_room(threads, false) } else { threads };
+    tracing::info!("PC renderer: this process compiles on {threads} threads ({COMPILES}={asked})");
+    filling::watch(Memory::is_too_much);
     let (compiled, _, drawn) = kept(device, graphics, folder(places).as_deref());
-    let compiled = compiled.ok_or("PC renderer: pipelines cannot be kept")?;
+    let compiled = compiled.filter(compiled::Compiled::keeps).ok_or("PC renderer: pipelines cannot be kept")?;
     let finished = finished(device, folder(places).as_deref());
     let pack = Pack::open(&places.programs)?.with_others(std::env::var_os("SUSPECT_NATIVE_PC_RENDER_SWAP").map(Into::into)).with_more(&places.more());
     pack.read_ahead();
@@ -647,8 +693,8 @@ fn finished(device: &ID3D12Device, folder: Option<&Path>) -> Option<Finished> {
 
 fn work(pipelines: Pipelines, pack: &Pack, lists: &[PathBuf], drawn: Vec<Wanted>, threads: usize, game: Option<ByGame>) -> Result<(), String> {
     let hand = game.as_ref().map(|g| &g.sheet.hand);
-    let suspects = game.as_ref().map_or_else(HashMap::new, |g| after_a_crash(&pipelines, &g.sheet));
-    let (said, whole) = all(&pipelines, pack, lists, drawn, threads, hand, &suspects, &|far| game.as_ref().is_none_or(|g| g.goes_on(far)))?;
+    let (suspects, found) = game.as_ref().map(|g| after_a_crash(&pipelines, &g.sheet)).unwrap_or_default();
+    let (said, whole) = all(&pipelines, pack, lists, drawn, threads, hand, (&suspects, &found), &|far| game.as_ref().is_none_or(|g| g.goes_on(far)))?;
     // (While they are open.)
     let files = driver::files();
     // Behind this all of it is on disk.
@@ -664,9 +710,12 @@ fn work(pipelines: Pipelines, pack: &Pack, lists: &[PathBuf], drawn: Vec<Wanted>
 }
 
 /// What the process before this one left when it crashed: the pipeline it crashed on alone goes on the list, those it had in hand are to be made alone.
-fn after_a_crash(pipelines: &Pipelines, sheet: &Sheet) -> HashMap<Name, usize> {
+/// Both, those to be made with their places.
+fn after_a_crash(pipelines: &Pipelines, sheet: &Sheet) -> (HashMap<Name, usize>, Vec<Name>) {
+    let mut found = Vec::new();
     let suspects = sheet.hand.left(&mut |name, of| {
-        tracing::warn!("PC renderer: the driver's compiler crashed on this pipeline again, or took too much memory, when it was made alone, so it is left out from now on: {name:032x} {of}");
+        found.push(name);
+        tracing::warn!("PC renderer: the driver's compiler crashed on this pipeline again, lost the card or took too much memory, when it was made alone, so it is left out from now on: {name:032x} {of}");
         if let Some(broken) = pipelines.broken() {
             broken.add(name, of);
         }
@@ -676,13 +725,13 @@ fn after_a_crash(pipelines: &Pipelines, sheet: &Sheet) -> HashMap<Name, usize> {
         tracing::warn!("PC renderer: the process that compiled before crashed; {} pipelines that were in hand then are made first, one at a time:", suspects.len());
         suspects.iter().for_each(|(name, &at)| tracing::warn!("PC renderer: was in hand: {name:032x} {}", sheet.hand.called(at)));
     }
-    suspects
+    (suspects, found)
 }
 
 /// Compiles every pipeline the engine is known to create (`lists`: [`created`]; one that is not there is passed over) that is not kept on disk yet.
 /// It can be broken off at any time: what is written stays. `look` gets how far it is, again and again, and says whether to go on. What came of it, in
 /// words, and whether nothing is missing now. (Without a list nobody knows that: [`alone`].) `hand`: where it says what each thread compiles; `suspects`: what
-/// goes first, one at a time, with its places there ([`after_a_crash`]).
+/// goes first, one at a time, with its places there, and `found`: what has just gone on the list ([`after_a_crash`]).
 #[allow(clippy::too_many_arguments)]
 fn all(
     pipelines: &Pipelines,
@@ -691,7 +740,7 @@ fn all(
     drawn: Vec<Wanted>,
     threads: usize,
     hand: Option<&InHand>,
-    suspects: &HashMap<Name, usize>,
+    (suspects, found): (&HashMap<Name, usize>, &[Name]),
     look: &dyn Fn(Far) -> bool,
 ) -> Result<(String, bool), String> {
     let mut listed = Vec::new();
@@ -722,6 +771,15 @@ fn all(
         }
         Err(why) => lock(&failed).push(why),
     });
+    if pipelines.is_card_gone() {
+        // (Without it no root signature is made either: what was looked at since would count as what cannot be made, and nothing would be missing.)
+        tracing::warn!("PC renderer: the graphics card is lost while what is missing is looked for: this process ends, and another one looks again");
+        // (Nothing was made since they were found.)
+        if let Some(broken) = pipelines.broken().filter(|_| !found.is_empty()) {
+            broken.forget(found);
+        }
+        gone(CARD_LOST);
+    }
     let mut missing = missing.into_inner().unwrap_or_else(PoisonError::into_inner);
     missing.sort_unstable_by_key(|(i, _)| *i);
     let never = never.into_inner();
@@ -759,6 +817,7 @@ fn all(
         let far = Far { looked: wanted.len() as u32, missing: turn.len() as u32, made: made as u32, work, done: done.load(Relaxed) };
         look(far) && pipelines.not_kept() < LOST
     };
+    let any = AtomicBool::new(false);
     let make = |k: usize| {
         let (i, work) = turn[k];
         let (_, (of, quad)) = &wanted[i];
@@ -772,7 +831,19 @@ fn all(
                 }
             }
         };
-        if let Err(why) = pipelines.keep_told(of, *quad, &mut begins) {
+        let kept = pipelines.keep_told(of, *quad, &mut begins);
+        any.fetch_or(kept.is_ok(), Relaxed);
+        if let Err(why) = kept {
+            if pipelines.is_card_gone() {
+                // (That is not the pipeline's doing, or nobody knows. Counted as one that cannot be, it would never be made, nor would any behind it.)
+                tracing::warn!(why, "PC renderer: the graphics card is lost: this process ends, and another one goes on with what is not made");
+                // (Nothing was made without those either: it is the card, and in play they would be missing for nothing. But where only suspects are left
+                // to make, nothing ever would tell the two apart, and no start would come to an end.)
+                if let Some(broken) = pipelines.broken().filter(|_| !found.is_empty() && !any.load(Relaxed) && turn.len() > first.len()) {
+                    broken.forget(found);
+                }
+                gone(CARD_LOST);
+            }
             lock(&failed).push(why);
         }
         took.fetch_add(began.elapsed().as_millis() as u32, Relaxed);

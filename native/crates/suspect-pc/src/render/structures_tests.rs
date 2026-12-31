@@ -162,7 +162,18 @@ fn hit(what: u32, z: f32, all: u32, x: f32) -> Hit {
 
 #[test]
 fn rays_hit_what_the_engine_described() {
-    rays_hit_what_was_described();
+    rays_hit_what_was_described(0);
+}
+
+/// The same with the care Intel's driver wants, and with lists that end behind every few structures and copies.
+#[test]
+fn rays_hit_what_the_engine_described_on_a_card_of_intels() {
+    use super::super::super::card::{Intel, TEST_INTEL};
+    let whole = rays_hit_what_was_described(0);
+    TEST_INTEL.set(Some(Intel::Second));
+    let cut = rays_hit_what_was_described(24);
+    TEST_INTEL.set(None);
+    assert!(whole == 0 || cut > whole, "{cut} lists for {whole}");
 }
 
 /// The same with the care AMD's driver wants, which changes nothing of what is hit.
@@ -170,11 +181,13 @@ fn rays_hit_what_the_engine_described() {
 fn rays_hit_what_the_engine_described_on_a_card_of_amds() {
     use super::super::super::card::{Radeon, TEST_RADEON};
     TEST_RADEON.set(Some(Radeon::Rdna2));
-    rays_hit_what_was_described();
+    rays_hit_what_was_described(0);
 }
 
-fn rays_hit_what_was_described() {
-    let Some(mut s) = Scene::new() else { return };
+/// `cut`: how long a list gets ([`list_cut`]). How many ran.
+fn rays_hit_what_was_described(cut: u32) -> usize {
+    let Some(mut s) = Scene::new() else { return 0 };
+    (s.d.rec.cut, s.d.rec.work_cut) = (cut, cut);
     // Nothing is shown, and then something nobody built: rays hit nothing.
     assert_eq!(s.hits(), [MISS; 8]);
     let unbuilt = s.d.r.rays.take(4096).expect("memory for a structure");
@@ -274,6 +287,8 @@ fn rays_hit_what_was_described() {
     assert_eq!((got[0], got[1]), (MISS, hit(60000, 2.0, 3, 0.0)));
     s.d.rec.segment();
     s.d.quiet();
+    let lists = s.d.ran.lock().unwrap().tokens.len();
+    lists
 }
 
 /// Where a structure was given back a structure of instances may lie next. An instance that still names the first is left out then, and the others are

@@ -21,7 +21,7 @@
 //! ([`Views::born`]).
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Acquire, Ordering::Relaxed, Ordering::Release};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::AcqRel, Ordering::Acquire, Ordering::Relaxed, Ordering::Release};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
@@ -433,6 +433,8 @@ pub(crate) struct Views {
     unborn: Mutex<Map<usize, Vec<Unborn>>>,
     /// Counts each slot's writes: what a thread brings for an older one is let go.
     turns: Box<[AtomicU32]>,
+    /// What each slot keeps open of the title's own memory ([`Space::pin`]; 0: nothing).
+    pins: Box<[AtomicU64]>,
     /// Which slots wait for a texture of the files ([`COMING`]). Whoever writes one has [`Places::making`] of the slot.
     waits: Box<[AtomicU8]>,
     keeps: Box<[Mutex<HashMap<u32, Keep>>]>,
@@ -491,6 +493,8 @@ impl Views {
             shows: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(),
             unborn: Mutex::default(),
             turns: (0..TITLE).map(|_| AtomicU32::new(0)).collect(),
+            // (None where nothing is closed: [`Self::lasts`] has nothing to do then.)
+            pins: (0..if pieces::later() { TITLE } else { 0 }).map(|_| AtomicU64::new(0)).collect(),
             waits: (0..TITLE).map(|_| AtomicU8::new(0)).collect(),
             keeps: (0..SHARDS).map(|_| Mutex::new(HashMap::new())).collect(),
             old: Mutex::new(VecDeque::new()),
@@ -804,6 +808,9 @@ impl Views {
             }
             // A card of a PC takes constants from multiples of 256 bytes only. For those between them (in the game's files they begin on 16) the
             // recorder makes copies, where a program wants more than their short address.
+            if va == self.space.va(address) {
+                self.lasts(slot, address, u64::from(size));
+            }
             if va % 256 == 0 {
                 desc = D3D12_CONSTANT_BUFFER_VIEW_DESC { BufferLocation: va, SizeInBytes: size.min(65536).next_multiple_of(256) };
             } else {
@@ -848,6 +855,8 @@ impl Views {
     /// Sees to it that memory stands behind bytes a slot shows: the title's own where nobody says that a buffer lies there.
     fn stands(&self, slot: u32, address: u64, len: u64, says: &Says, last: bool) {
         let ring = Self::of_ring(slot);
+        // (The title's own memory that is shown there may be closed just now: it is known what lies there all the same.)
+        self.space.also(address, len);
         if last && !ring && !self.space.backed(address, len) && pieces::around(address as usize).is_none() {
             // Not streamed memory: whoever puts a buffer there says so, if late, and the view shows its place already. (To be shown now, the page would
             // have to be opened by its address, while others write into it. See [`pieces`].)
@@ -859,6 +868,10 @@ impl Views {
             let wants = if ring { Wants::Always("a draw's view") } else { Wants::Perhaps };
             if let Err(why) = self.space.show(address, len, wants) {
                 self.why(&format!("memory that cannot be shown: {}", why.split(" at ").next().unwrap_or(&why)));
+                if !ring && pieces::later() {
+                    // (What is opened part by part may be refused for a moment only, and the engine does not write such a view again.)
+                    self.waits_bare(slot, says);
+                }
                 return;
             }
         }
@@ -874,10 +887,15 @@ impl Views {
             }
         } else if !ring && !last {
             // (The engine writes a buffer's views before it says that it made it.)
-            let turn = self.turns[slot as usize].load(Relaxed);
-            self.bare.lock().unwrap_or_else(|e| e.into_inner()).push((Instant::now(), slot, turn, says.clone()));
-            self.any_bare.store(true, Relaxed);
+            self.waits_bare(slot, says);
         }
+    }
+
+    /// The slot's view has nothing behind it yet: [`Self::settle`] writes it again a little later.
+    fn waits_bare(&self, slot: u32, says: &Says) {
+        let turn = self.turns[slot as usize].load(Relaxed);
+        self.bare.lock().unwrap_or_else(|e| e.into_inner()).push((Instant::now(), slot, turn, says.clone()));
+        self.any_bare.store(true, Relaxed);
     }
 
     fn texture(&self, slot: u32, resource: &ID3D12Resource, words: Option<&[u32; 10]>, unordered: bool) {
@@ -904,12 +922,33 @@ impl Views {
         }
     }
 
+    /// The slot shows these bytes: what of them is the title's own memory is open for as long as it does. (A draw's: for as long as its list lives.)
+    fn lasts(&self, slot: u32, address: u64, len: u64) {
+        if Self::of_ring(slot) {
+            self.space.also(address, len);
+        } else if let Some(pin) = self.pins.get(slot as usize) {
+            let before = pin.swap(self.space.pin(address, len), AcqRel);
+            if before != 0 {
+                self.space.unpin(before);
+            }
+        }
+    }
+
+    fn unpin(&self, slot: u32) {
+        if let Some(pin) = self.pins.get(slot as usize)
+            && pin.load(Relaxed) != 0
+        {
+            self.space.unpin(pin.swap(0, AcqRel));
+        }
+    }
+
     /// The slot shows something else from now on: what it showed goes when no list reads it. Its turn.
     fn turn(&self, slot: u32, keep: Option<Keep>) -> u32 {
         // (A draw's view is gone before any texture it can show.)
         if Self::of_ring(slot) {
             return 0;
         }
+        self.unpin(slot);
         let mut shard = self.keeps[slot as usize % SHARDS].lock().unwrap_or_else(|e| e.into_inner());
         let turn = self.turns.get(slot as usize).map_or(0, |t| t.fetch_add(1, Relaxed) + 1);
         if let Some(w) = self.waits.get(slot as usize) {
@@ -1012,8 +1051,11 @@ impl Views {
     /// As [`Self::read`], for every record of the heap.
     pub(crate) unsafe fn given_back(&self, place: u32, record: u64) {
         // (Most show buffers, or a file's texture that is gone already.)
+        let pinned = self.pins.get(place as usize).is_some_and(|pin| pin.load(Relaxed) != 0);
         match self.keeps[place as usize % SHARDS].lock().unwrap_or_else(|e| e.into_inner()).get(&place) {
-            None => return,
+            None if !pinned => return,
+            // (A buffer in the title's own memory, which stays open for it.)
+            None => {}
             Some(Keep::Ours(t, _)) if Arc::strong_count(t) == 1 => {
                 self.counts.ended.fetch_add(1, Relaxed);
                 self.counts.ended_bytes.fetch_add(t.bytes, Relaxed);
@@ -1402,14 +1444,17 @@ impl Views {
                 self.why(&format!("memory that cannot be shown: {}", why.split(" at ").next().unwrap_or(&why)));
             }
         }
+        self.lasts(slot, v.address, v.bytes());
         self.buffer(slot, v);
     }
 
-    /// The bytes a view shows, whatever its kind and format: their address and number. None of a texture.
+    /// The bytes a view shows, whatever its kind and format: their address, where the view itself begins, and their number. None of a texture.
     ///
     /// # Safety
     /// As [`Self::record`].
     pub(crate) unsafe fn bytes_shown(&self, record: u64) -> Option<(u64, u64)> {
+        // (A raw view is bound from the multiple of 16 below it on; the program adds the rest.)
+        let shown = |v: &decode::BufferView| (v.address + u64::from(v.shift), v.own_bytes() - u64::from(v.shift));
         // SAFETY: the caller's.
         let (words, memory, unordered) = match unsafe { self.read(record) }? {
             Says::Constant { address, size } => return Some((self.space.title_address(address), size.into())),
@@ -1418,13 +1463,13 @@ impl Views {
             Says::Placed { unordered, resource, desc } if resource[0] == D3D12_RESOURCE_DIMENSION_BUFFER.0 as u32 => {
                 let memory = self.space.title_address(u64::from(desc[10]) | u64::from(desc[11]) << 32);
                 let v = decode::buffer(&desc[..10].try_into().expect("ten"), unordered, memory).ok()?;
-                return Some((v.address, v.own_bytes()));
+                return Some(shown(&v));
             }
             _ => return None,
         };
         let What::Buffer { address, bytes } = memory.what()? else { return None };
         let v = decode::buffer(&words.unwrap_or_else(|| whole_buffer(bytes, unordered)), unordered, self.space.title_address(address)).ok()?;
-        Some((v.address, v.own_bytes()))
+        Some(shown(&v))
     }
 
     /// The texture a slot's view really shows, for people. (A slot of the ring does not say.)
@@ -1527,6 +1572,7 @@ impl Views {
         match decode::buffer(words, unordered, memory) {
             Ok(v) => {
                 self.stands(slot, v.address, v.own_bytes(), says, last);
+                self.lasts(slot, v.address, v.bytes());
                 self.buffer(slot, &v);
             }
             Err(why) => {
@@ -1649,6 +1695,7 @@ impl Views {
             Some(t) => self.texture(slot, t.resource(), Some(&t.words), false),
             None => self.null(slot, 4),
         }
+        self.unpin(slot);
         let before = {
             let mut shard = self.keeps[slot as usize % SHARDS].lock().unwrap_or_else(|e| e.into_inner());
             match what {

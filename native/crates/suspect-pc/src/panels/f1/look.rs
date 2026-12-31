@@ -263,7 +263,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                 "look.section.output",
                 &["resolution", "*console", "+aspect_ratio", "+ultrawide", "+ultrawide_scale", "+supersampling", "+stretch", "+pause_bars", "+cutscene_bars", "upscaler", "upscaler_mode", "scaling_mode", "frame_rate", "reflex", "frame_warp", "frame_warp_reach", "+adapter"],
             ),
-            ("look.section.upscaler", &["+dlss_preset", "upscaler_sharpening", "+sharpener"]),
+            ("look.section.upscaler", &["+dlss_preset", "+fine_hair", "upscaler_sharpening", "+sharpener"]),
             ("look.section.detail", &["+mip_bias", "+aniso", "taa", "draw_distance", "car_detail_distance"]),
             ("look.section.world", &["crowd_density", "traffic_density"]),
             ("look.section.ray_tracing", &["+ray_tracing", "+ray_reconstruction", "+rr_preset", "+rr_raw", "+water_filter", "reflection_quality", "+hw_rt_host", "+hw_rt_positions", "+hw_rt_compact"]),
@@ -3858,6 +3858,11 @@ fn view(s: &State) -> View {
                 if unused(s, opt) {
                     notes.push(warning(t(if opt.def.key == "scaling_mode" { "look.res.unused_upscaler" } else { "look.res.needs_upscaler" }).to_owned()));
                 }
+            }
+            if matches!(opt.def.key, "frame_generation" | "frame_generator")
+                && let Some(few) = crate::render::frames::too_few_now()
+            {
+                notes.push(warning(crate::panels::f1::base::core::i18n::format("look.fg_state.too_few", &[&few])));
             }
             match (&opt.env, opt.def.env) {
                 (Some((text, _)), Some(var)) => notes.push(warning(crate::panels::f1::base::core::i18n::format("menu.effect.env", &[&var, text]))),

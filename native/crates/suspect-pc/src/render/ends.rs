@@ -62,6 +62,11 @@ impl Ends {
         true
     }
 
+    /// Whether the frames that count say how far the card is (and not their number alone, because a list that was begun does not end).
+    pub(crate) fn sure(&self) -> bool {
+        self.books.lock().unwrap_or_else(|e| e.into_inner()).waits.is_none()
+    }
+
     /// The engine's frames so far.
     pub(crate) fn all(&self) -> u64 {
         self.all.load(Relaxed)

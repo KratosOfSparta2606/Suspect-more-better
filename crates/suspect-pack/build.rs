@@ -32,6 +32,8 @@ struct Job<'a> {
     tabled: bool,
     /// Its rays all miss (`no_rays.hlsli`), for a card that refuses a program that traces.
     no_rays: bool,
+    /// Its counts in the title's buffers with a format are typed ones (`heap_counts.hlsli`), for Intel's cards.
+    typed: bool,
 }
 
 fn main() {
@@ -49,16 +51,20 @@ fn main() {
         .collect();
     sources.sort();
     // Each as it is, and those with a `.tabled` file with their views at registers too.
-    let mut jobs: Vec<Job> = sources.iter().map(|(name, from)| Job { name: name.clone(), from, tabled: false, no_rays: false }).collect();
-    jobs.extend(sources.iter().filter(|(name, _)| root.join(format!("{name}.tabled")).is_file()).map(|(name, from)| Job { name: format!("{name}.tabled"), from, tabled: true, no_rays: false }));
+    let mut jobs: Vec<Job> = sources.iter().map(|(name, from)| Job { name: name.clone(), from, tabled: false, no_rays: false, typed: false }).collect();
+    jobs.extend(sources.iter().filter(|(name, _)| root.join(format!("{name}.tabled")).is_file()).map(|(name, from)| Job { name: format!("{name}.tabled"), from, tabled: true, no_rays: false, typed: false }));
     // And those that trace once more without.
     let traces = |name: &str| root.join(format!("{name}.views")).is_file();
-    jobs.extend(sources.iter().filter(|(name, _)| traces(name)).map(|(name, from)| Job { name: format!("{name}.no-rays"), from, tabled: false, no_rays: true }));
+    jobs.extend(sources.iter().filter(|(name, _)| traces(name)).map(|(name, from)| Job { name: format!("{name}.no-rays"), from, tabled: false, no_rays: true, typed: false }));
+    // And both for Intel's cards, where they count in a buffer with a format.
+    let counts: Vec<&(String, PathBuf)> = sources.iter().filter(|(_, from)| std::fs::read_to_string(from).expect("a source").contains("#include \"heap_counts.hlsli\"")).collect();
+    jobs.extend(counts.iter().map(|(name, from)| Job { name: format!("{name}.typed"), from, tabled: false, no_rays: false, typed: true }));
+    jobs.extend(counts.iter().filter(|(name, _)| traces(name)).map(|(name, from)| Job { name: format!("{name}.typed-no-rays"), from, tabled: false, no_rays: true, typed: true }));
     let (next, failed) = (AtomicUsize::new(0), Mutex::new(Vec::new()));
     std::thread::scope(|s| {
         for _ in 0..4 {
             s.spawn(|| {
-                while let Some(Job { name, from, tabled, no_rays }) = jobs.get(next.fetch_add(1, Relaxed)) {
+                while let Some(Job { name, from, tabled, no_rays, typed }) = jobs.get(next.fetch_add(1, Relaxed)) {
                     let profile = match name.split('.').nth(1).expect("two parts") {
                         "compute" => "cs_6_6",
                         "pixel" => "ps_6_6",
@@ -76,6 +82,7 @@ fn main() {
                     let run = Command::new(&dxc)
                         .args(["-nologo", "-T", profile, "-E", "main", "-HV", "2021", "-O3", "-Qstrip_reflect", "-Qstrip_debug", "-DSUSPECT_NATIVE_VIEW_HEAP_SIZE=1000000u"])
                         .args(tabled.then_some("-DSUSPECT_NATIVE_PACK_TABLES"))
+                        .args(typed.then_some("-DSUSPECT_NATIVE_TYPED_COUNTS"))
                         .arg("-I")
                         .arg(&root)
                         .arg(&source)
@@ -116,8 +123,11 @@ fn main() {
             true => format!("Some({})", put(format!("{name}.no-rays"))),
             false => "None".to_owned(),
         };
+        let counts = counts.iter().any(|(n, _)| n == name);
+        let mut form = |there: bool, kind: &str| if there { format!("Some({})", put(format!("{name}.{kind}"))) } else { "None".to_owned() };
+        let typed = [form(counts, "typed"), form(counts && traces(name), "typed-no-rays")].join(", ");
         let code = put(name.clone());
-        list += &format!("        Ours {{ hash: 0x{hash}, stage: {stage:?}, code: {code}, views: {}, interface: {}, tabled: {tabled}, no_rays: {no_rays}, registers: {} }},\n", text("views"), text("interface"), text("tabled"));
+        list += &format!("        Ours {{ hash: 0x{hash}, stage: {stage:?}, code: {code}, views: {}, interface: {}, tabled: {tabled}, no_rays: {no_rays}, typed: [{typed}], registers: {} }},\n", text("views"), text("interface"), text("tabled"));
     }
     list += "    ]\n}\n";
     let mut deflated = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());

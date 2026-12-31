@@ -25,6 +25,7 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::core::Interface;
 
 use super::away::Trip;
+use super::card::{self, Intel};
 use super::ends::Ends;
 use super::engine::{self, Engine, Pipe, Roots, at, block};
 use super::fast::{Map, Rows};
@@ -55,8 +56,10 @@ use crate::title::get;
 
 /// A piece of the tables' buffer a recorder writes words and constants to.
 const PIECE: u64 = 64 << 10;
-/// Zeros that stand for constants and raw bytes nobody bound.
+/// Zeros that stand for constants and raw bytes nobody bound, where [`nothing`] cannot have addresses alone.
 const NOTHING: u64 = 1 << 20;
+/// All that 32 bits reach from an address on.
+const REACH: u64 = 4 << 30;
 /// No slot, no place, no value.
 const NONE: u32 = u32::MAX;
 /// Bytes that are written down of what a program that is looked at reads.
@@ -296,7 +299,7 @@ impl Renderer {
                 signature(D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH, 12)?,
             ],
             pieces: Blocks::new((views.tables.bytes - WORDS) / PIECE),
-            nothing: Mapped::new(device, NOTHING)?,
+            nothing: nothing(device)?,
             mesh_rest: mesh_rest::pipeline(device),
             kept: Kept::new(space.clone()),
             rays: Rays::new(device, space.mapper())?,
@@ -427,6 +430,9 @@ impl Renderer {
         self.uploads.frame();
         asked_groups::frame(self.space.frames());
         self.space.frame();
+        if crate::system::pieces::later() && self.ends.sure() {
+            self.space.close_unused();
+        }
         self.views.wait_again(&self.textures.frame());
         self.views.frame();
         self.rays.frame();
@@ -655,6 +661,10 @@ pub(crate) struct Recorder {
     state: usize,
     /// A mesh pipeline is in place that must not stay there ([`mesh_rest`]).
     mesh: bool,
+    /// How long the open list is, how long one gets, and how long where our own loops over many structures or copies add to it ([`list_cut`]).
+    units: u32,
+    cut: u32,
+    work_cut: u32,
     targets: Targets,
     /// The targets bound in the list are the context's (views and depth's sampled byte).
     targets_of: Option<([usize; 9], u32)>,
@@ -689,6 +699,35 @@ pub(crate) struct Recorder {
     word_scratch: Vec<u32>,
 }
 
+/// How long a list gets before what comes goes on in the next one, which runs right behind it, and the same for our own loops over many ray structures
+/// or copies: a draw or a dispatch counts [`DRAW`], a mesh draw that puts its pipeline in place [`MESH`], a copy or a clear [`COPY`], a ray structure's
+/// build [`BUILD`], a barrier one. `0`: as long as the engine's own, as on every card but Intel's (`SUSPECT_NATIVE_LIST_CUT`: another number).
+///
+/// The driver of an Arc B580 goes wrong behind the first 64 KiB of a list's memory, and each of our lists has memory of its own ([`super::submit`]): a
+/// unit stands for 256 bytes, as OreoFR measured with Intel's driver. The first kind of those cards loses time by it and ran without, but for the
+/// loops: at the entry to the world thousands of structures are built at once. After OreoFR (Mandy) and Coroq, GPL-3.0-or-later.
+fn list_cut(asked: Option<u32>, card: Option<Intel>) -> (u32, u32) {
+    let of_work = asked.unwrap_or(if card.is_some() { 256 } else { 0 });
+    (if asked.is_none() && card == Some(Intel::First) { 0 } else { of_work }, of_work)
+}
+
+fn asked_cut() -> Option<u32> {
+    static ASKED: std::sync::LazyLock<Option<u32>> = std::sync::LazyLock::new(|| std::env::var("SUSPECT_NATIVE_LIST_CUT").ok()?.trim().parse().ok());
+    static SAID: std::sync::Once = std::sync::Once::new();
+    let (of_all, of_work) = list_cut(*ASKED, card::intel());
+    if of_work != 0 {
+        SAID.call_once(|| tracing::info!("PC renderer: a list ends for the next after {of_all} units, one of structures or copies after {of_work} (SUSPECT_NATIVE_LIST_CUT=0: never)"));
+    }
+    *ASKED
+}
+
+const DRAW: u32 = 4;
+const MESH: u32 = 16;
+/// A copy or a clear, and what the work behind it says anew.
+pub(super) const COPY: u32 = 10;
+/// A ray structure that is built, brought up to date or made smaller.
+const BUILD: u32 = 4;
+
 /// Reads a `T` of the context.
 macro_rules! ctx {
     ($s:expr, $at:expr) => {
@@ -720,6 +759,7 @@ use estimate::{Estimate, Role};
 impl Recorder {
     /// `compute_queue`: the context records for a compute queue.
     pub(crate) fn new(r: Arc<Renderer>, ctx: usize, compute_queue: bool, inbox: Arc<Inbox>) -> Result<Recorder, String> {
+        let (cut, work_cut) = list_cut(asked_cut(), card::intel());
         Ok(Recorder {
             targets: Targets::new(&r.device)?,
             r,
@@ -743,6 +783,9 @@ impl Recorder {
             vertices: Vec::new(),
             state: 0,
             mesh: false,
+            units: 0,
+            cut,
+            work_cut,
             targets_of: None,
             bound: Vec::new(),
             object: 0,
@@ -850,10 +893,14 @@ impl Recorder {
                     (self.loose, self.token) = (false, token);
                 }
                 if token == self.token || self.loose {
-                    return true;
+                    self.units += 1;
+                    if !self.is_long(self.cut) {
+                        return true;
+                    }
+                } else {
+                    // (The engine closed its list without telling us: a way out we do not know.)
+                    r.why("a list of the engine's went before ours was ended");
                 }
-                // (The engine closed its list without telling us: a way out we do not know.)
-                r.why("a list of the engine's went before ours was ended");
                 self.end();
             }
             if get::<usize>(list) == 0 {
@@ -881,6 +928,7 @@ impl Recorder {
             }
         }
         self.worked = false;
+        self.units = 0;
         self.calls = 0;
         self.sets = Default::default();
         self.fixed = Fixed::default();
@@ -901,6 +949,34 @@ impl Recorder {
         self.tables.iter_mut().flatten().for_each(|t| t.dirty = true);
         self.tracker.enter();
         true
+    }
+
+    /// Whether the open list ends before what comes next, if one gets as long as `cut` ([`list_cut`]): not with a query open, which ends in the list it
+    /// began in, and not while the engine has no list the next one could run in front of.
+    fn is_long(&self, cut: u32) -> bool {
+        let c = &self.tracker.counts;
+        cut != 0 && self.units + c.emitted as u32 + COPY * c.handed as u32 + MESH > cut && self.worked && !self.loose && self.asking.is_empty()
+    }
+
+    /// The open list got work of so many units, and more of the same is to come: that goes on in the next list where this one is long enough.
+    /// `Ok(true)`: `list` is another one now, in which nothing is set. An error: there is none to be had, and nothing more may be recorded.
+    ///
+    /// # Safety
+    /// See [`Self::begin`].
+    pub(super) unsafe fn grows(&mut self, list: &mut ID3D12GraphicsCommandList7, units: u32) -> Result<bool, String> {
+        self.units += units;
+        self.worked = true;
+        if !self.is_long(self.work_cut) {
+            return Ok(false);
+        }
+        self.end();
+        // SAFETY: the caller's.
+        if !unsafe { self.begin() } {
+            return Err("no list for the rest of long work".to_owned());
+        }
+        *list = self.list();
+        self.tracker.emit(list);
+        Ok(true)
     }
 
     /// The engine does something with its own list that ours need not end for; `closes`: it begins another one in the same segment. (The lists of a
@@ -1162,7 +1238,9 @@ impl Recorder {
             }
             let mesh = self.program.as_ref().and_then(|(_, p)| p.mesh());
             let in_groups = matches!(work, Work::Groups { .. } | Work::Indirect { kind: 3, .. });
-            let hashes = self.hashes();
+            // (A mesh program has the vertex program's place, or the switch would not find it by its number.)
+            let [compute, vertex, pixel] = self.hashes();
+            let hashes = [compute, vertex.or(mesh), pixel];
             // (Whatever of these puts something into the list: not behind a mesh pipeline that must not stay.)
             if self.mesh && (self.tracker.waits() || spared::waits(mesh) || in_groups && super::drain::waits(self.meshes, hashes) || listing::on()) {
                 self.rest();
@@ -1205,6 +1283,8 @@ impl Recorder {
                 self.tell_of_writes(Pipe::Graphics, made, &format!("{work:?}"));
             }
             self.worked = true;
+            // (A mesh pipeline that is put in place behind the barriers has counted there, and the draw's beginning for one.)
+            self.units += if in_groups && !self.sets_later(made) { MESH } else { DRAW } - 1;
             self.tally.draws += 1;
             if rr::makes() {
                 self.tell_of_rays(Pipe::Graphics);
@@ -1325,7 +1405,8 @@ impl Recorder {
                 self.write_down(pipe, "LEFT OUT (arguments)", None, None, None);
                 return;
             }
-            if self.program.as_ref().is_some_and(|(_, program)| program.adds_up) {
+            let gathers = spared::gathers(self.hashes()[0]);
+            if gathers || self.program.as_ref().is_some_and(|(_, program)| program.adds_up) {
                 self.tracker.memory();
             }
             self.tracker.emit(&list);
@@ -1354,6 +1435,9 @@ impl Recorder {
                     }
                 }
             }
+            if gathers {
+                self.tracker.memory();
+            }
             slow::is_over(began, || format!("to dispatch {} ({pipe:?}, {indirect:x?})", made.past()));
             if many::OURS.counts() {
                 let program = self.program.as_ref().map(|(_, p)| p);
@@ -1367,6 +1451,7 @@ impl Recorder {
                 self.tell_of_writes(pipe, made, &format!("{groups:?} {indirect:x?}"));
             }
             self.worked = true;
+            self.units += DRAW - 1;
             self.tally.dispatches += 1;
             if rr::makes() {
                 self.tell_of_rays(pipe);
@@ -2389,7 +2474,8 @@ impl Recorder {
                 self.set(list, n, v.param, Kind::Shader, if va == 0 { nothing } else { va & !15 });
             }
             for v in &stage.structures {
-                let at = roots.table_at(v.slot).map_or(0, |i| self.structure_of(n, i, v.entry));
+                // (No table: rays hit nothing either way, but some cards stop for good where one begins at address nought.)
+                let at = roots.table_at(v.slot).map_or(r.rays.nothing, |i| self.structure_of(n, i, v.entry));
                 self.set(list, n, v.param, Kind::Shader, at);
                 if let Some(param) = v.places {
                     let places = r.rays.beside(at).map_or(nothing, |place| r.rays.pool() + place);
@@ -2426,6 +2512,7 @@ impl Recorder {
                     if i < count {
                         let address = r.space.title_address(ctx!(self, values + 8 * usize::from(i)));
                         self.reach("a root address", address, 4);
+                        r.space.ahead(address);
                         va = r.space.va(address);
                     }
                     self.set(list, n, v.param, kind, if va == 0 { nothing } else { va });
@@ -2581,6 +2668,28 @@ impl Recorder {
 fn why<T>(r: &Renderer, why: &str) -> Option<T> {
     r.why(why);
     None
+}
+
+/// What stands for constants and raw bytes nobody bound: addresses for all that 32 bits reach, and no memory, as in the windows ([`super::space`]) where
+/// nothing lies. What is read there is nought, and what is written is lost. A view by an address alone has no end for the card, and the converter takes an
+/// offset out of all bounds for one just below 2 GiB: behind a buffer of [`NOTHING`] that was somebody else's memory, or none at all, and the card was
+/// lost. (From Xiaohu Native 4.1.2 by larpxiaohu, GPL-3.0-or-later, who has it on RX 9000 alone and with checks in the programs that ours lack.)
+/// A Radeon has real noughts, as in 3.2.0: RX 6000 and 7000 cards stopped as 3.2.1 began, which had this on every card.
+fn nothing(device: &ID3D12Device) -> Result<Mapped, String> {
+    if card::radeon().is_some() {
+        tracing::info!("PC renderer: what nobody bound has {} KiB of noughts on this Radeon", NOTHING >> 10);
+        return Mapped::new(device, NOTHING);
+    }
+    let desc = super::space::buffer_desc(REACH, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    let mut made: Option<ID3D12Resource> = None;
+    // SAFETY: a plain creation.
+    let said = unsafe { device.CreateReservedResource(&desc, D3D12_RESOURCE_STATE_COMMON, None, &mut made) };
+    let Some(resource) = said.ok().and(made) else {
+        tracing::warn!("PC renderer: no {} GiB of addresses for what nobody bound; it has {} KiB of noughts", REACH >> 30, NOTHING >> 10);
+        return Mapped::new(device, NOTHING);
+    };
+    // SAFETY: a plain query. (Nobody writes it in place: it has no address for the processor.)
+    Ok(Mapped { va: unsafe { resource.GetGPUVirtualAddress() }, resource, cpu: 0, bytes: REACH, short: 0 })
 }
 
 /// A list of rectangles as the pipeline draws them.

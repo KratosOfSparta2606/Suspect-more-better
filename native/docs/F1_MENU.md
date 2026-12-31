@@ -90,6 +90,7 @@ The rows players change most (each is in its own tab too), then the pinned rows 
 | Ray Reconstruction preset | menu `rr_preset` | works |
 | Raw reflections | menu `rr_raw` | works, from the next start, with Ray Reconstruction on; says what becomes of it now. The start before it, or a start that finds it missing (`render/rr/made.rs`), makes `render.raw.pack` (the raw forms of the programs behind the reflections and the light), beside `render.pack`, which stays as it is |
 | Water reflections filter | menu `water_filter` | works (`rows::set`, at once): `SUSPECT_NATIVE_WATER_FILTER`, `render/smooth/water.rs`; nothing while Ray Reconstruction makes the pictures |
+| Finer hair with DLSS | menu `fine_hair` | works (`rows::set`, at once): `SUSPECT_NATIVE_PC_RENDER_HAIR`, `render/hair.rs`, on by default; nothing without DLSS |
 | Reflection quality | `reflection_quality` | works |
 | RT build (hardware) | menu `hw_rt_host` | works (one choice: there is one way) |
 | RT hit triangles (HW) | menu `hw_rt_positions` | works (one choice: there is one way) |
@@ -318,7 +319,7 @@ The rows players change most (each is in its own tab too), then the pinned rows 
 
 | Row | Setting key | Native program |
 | --- | --- | --- |
-| Frame generation | `frame_generation` | works: DLSS up to 6x where the card makes so many, MVFG up to 6x on any card, FSR 2x, XeSS 2x and up to 4x on Intel's cards. Where the generated ones wait for the screen's refresh (VSync, or Tearing off, by Streamline), it says so if the screen's rate has room for fewer than 30 real frames; nothing is changed |
+| Frame generation | `frame_generation` | works: DLSS up to 6x where the card makes so many, MVFG up to 6x on any card, FSR 2x, XeSS 2x and up to 4x on Intel's cards. Where the generated ones wait for the screen's refresh (VSync, or Tearing off, by Streamline), it says so if the screen's rate has room for fewer than 30 real frames, and on every screen it says so while there are fewer than 20 real frames a second, when the generated ones can look broken; nothing is changed |
 | FRAME GEN TYPE | `frame_generator` | works: `dlss`, `fsr`, `mvfg` (ps5-mvfg by Swordpdf, built in, marked experimental; it needs no files) and `xess`. With FSR or XeSS picked and AMD's or Intel's files not there, a row below it fetches them behind the game (`suspect-native.exe get-fsr`, `suspect-native.exe get-xess`) and restarts it, and so does "Save and restart now", until that has failed once |
 | Stay under the screen's rate | `stay_under_screen` | works; not in Classic |
 | Frame generation pacing | menu `fg_backend` | works from the next start on (`begin::rows`): `SUSPECT_NATIVE_FG_BACKEND`, `render/streamline.rs`; with `fsr` always our own. Where Windows' GPU scheduling is off, which Streamline needs, this row says so, and the one above if there is no frame generation then |

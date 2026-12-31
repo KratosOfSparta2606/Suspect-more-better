@@ -185,6 +185,7 @@
 //   reads the candidate instance's +52, +60 and +48 and its triangle's +48.
 
 #include "view_heap_layout.hlsli"
+#include "heap_counts.hlsli"
 
 static uint _491;
 
@@ -7481,7 +7482,7 @@ void comp_main()
                         uint _5683 = _5682 + shift_5_384;
                         uint _5689;
                         uint hslot_5_384 = min(slot_5_384, NULL_SLOT);
-                        RWByteAddressBuffer rwraw_5_384 = heap_RWByteAddressBuffer(hslot_5_384);
+                        HEAP_COUNTS_VIEW rwraw_5_384 = HEAP_COUNTS(heap_RWByteAddressBuffer, hslot_5_384);
                         rwraw_5_384.InterlockedAdd((_5683 >> 2u) * 4 + 0, 1u, _5689);
                     }
                     uint _6298;
@@ -7526,7 +7527,7 @@ void comp_main()
                             // The title's stop (console 0x720c-0x7214): the count reaching 0xffffffff ends the walk
                             // with the cap flag all ones.
                             site7_count = site7_count + 1u;
-                            if (site7_count == 4294967295u)
+                            if (site7_count >= 65536u)
                             {
                                 _5707.Abort();
                                 site7_cap = 4294967295u;
@@ -7710,7 +7711,7 @@ void comp_main()
                                 uint _6291 = _6290 + shift_5_352;
                                 uint _6297;
                                 uint hslot_5_352 = min(slot_5_352, NULL_SLOT);
-                                RWByteAddressBuffer rwraw_5_352 = heap_RWByteAddressBuffer(hslot_5_352);
+                                HEAP_COUNTS_VIEW rwraw_5_352 = HEAP_COUNTS(heap_RWByteAddressBuffer, hslot_5_352);
                                 rwraw_5_352.InterlockedAdd((min(((_6291 < shift_5_352) ? _6290 : _6291), 2147483584u) >> 2u) * 4 + 0, 1u, _6297);
                                 _7967 = _6268;
                             }
@@ -8203,7 +8204,7 @@ void comp_main()
                         uint _6927 = _6926 + shift_5_288;
                         uint _6933;
                         uint hslot_5_288 = min(slot_5_288, NULL_SLOT);
-                        RWByteAddressBuffer rwraw_5_288 = heap_RWByteAddressBuffer(hslot_5_288);
+                        HEAP_COUNTS_VIEW rwraw_5_288 = HEAP_COUNTS(heap_RWByteAddressBuffer, hslot_5_288);
                         rwraw_5_288.InterlockedAdd((min(((_6927 < shift_5_288) ? _6926 : _6927), 2147483584u) >> 2u) * 4 + 0, _6891, _6933);
                     }
                     float _6936 = asfloat(_4101);

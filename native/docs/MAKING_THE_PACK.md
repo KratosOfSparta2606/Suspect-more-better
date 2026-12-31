@@ -126,9 +126,16 @@ them over into `render.more.bin` beside the packs and converts them within secon
 
 What is made stays in the step's folder with a row for each program and a digest, so a stopped start goes on behind the last whole program.
 The converter makes different programs for NVIDIA, AMD and others and for the most lanes of a wave, so a pack is for one kind of card
-(`nvidia-32`, `amd-64-rdna2`, `amd-64-later`), and is made again when another is put in.
+(`nvidia-32`, `amd-64-rdna2`, `amd-64-later`, `intel-32`, `other-32`), and is made again when another is put in.
 Cards that are neither NVIDIA's nor AMD's get pixel programs that name barycentrics only where they read them: Intel's Arc A series has none and refuses the
 others, which was two pipelines in five. 468 of 8,616 pixel programs read them and are still refused there. (Not tried on such a card.)
+
+## Intel's cards (`intel-32`)
+
+The compiler of Intel's driver ended with `0xC0000409` on an Arc B570 (driver 32.0.101.9175). Its programs differ in three things (`emit::set_intel`, see
+`NOTICE.md`; the picture is the same): a killed lane does not ask its quad whether to go on, a word put together of bytes from several distances takes each
+by itself, and in a compute program of one wave a fence stands before every access to the group's memory. Under Wine another compiler is at work and the
+word stays `other-32`. (Not tried here on such a card.)
 
 ## AMD's cards (`amd-64-rdna2`, `amd-64-later`)
 
@@ -141,7 +148,10 @@ for AMD's cards (`emit::set_radeon`, all of it Vodka's, see `NOTICE.md`), which 
 * no lane asks its quad whether it goes on past a kill: on RX 6000 cards killed lanes leave there, on later ones all go on, and what the killed ones
   write is thrown away. On RX 6000 cards the neighbours of a killed lane so read textures at a wrong level: thin stepped lines above trees (issue 1303).
   `SUSPECT_NATIVE_KILLS_GO_ON=1` has all lanes go on there too, in a pack of its own word, `amd-64-rdna2-going-on`; on trial, since a wrong form of these
-  programs costs AMD's driver the card;
+  programs costs AMD's driver the card. On later cards the killed lanes of seven programs, most of them of glass, leave at the kill all the same
+  (`emit::LEAVE_AT_THE_KILL`): AMD's own driver lost the card over them. Mesa's gives their neighbours numbers that are none, and panes of glass
+  sparkled in green and red on an RX 9070, so under Wine six of them go on, in a pack of the word `amd-64-later-going-on`
+  (`SUSPECT_NATIVE_KILLS_GO_ON=0`: they leave there too);
 * what the threads of a group hand each other through a view behind a barrier is coherent for the whole card;
 * `3e28ebd6128bd351` says of its places that they differ between lanes, on RX 6000 cards.
 

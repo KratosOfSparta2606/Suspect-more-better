@@ -480,6 +480,16 @@ fn nothing_is_dark_when_the_camera_swings() {
     assert!(bench.gpu.complaints().is_empty(), "{:?}", bench.gpu.complaints());
 }
 
+/// The lists of a frame are recorded by several threads: the one that resolves the light may come before the one with the rays.
+#[test]
+fn a_frame_without_answers_leaves_the_engine_its_light() {
+    assert!(makes_its_own(100, 100) && makes_its_own(99, 100) && makes_its_own(91, 100));
+    // (Another thread may have ended the frame meanwhile.)
+    assert!(makes_its_own(101, 100));
+    assert!(!makes_its_own(100, 161), "nobody answers any more");
+    assert!(!makes_its_own(u64::MAX, 100) && !makes_its_own(u64::MAX, 0), "nobody ever did");
+}
+
 /// The next room has its own light: rays there that go behind the wall between get none of what its near side sends out.
 #[test]
 fn a_wall_does_not_light_the_room_behind_it() {

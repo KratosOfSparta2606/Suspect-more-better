@@ -37,8 +37,11 @@ pub struct Card {
     pub amd: bool,
     /// AMD's cards of the RX 6000 kind ([`is_rdna2`]), whose driver wants other care than the later ones' (`emit::set_radeon`).
     pub rdna2: bool,
-    /// One of those whose programs let every lane go on past a kill, as the later cards' do (`SUSPECT_NATIVE_KILLS_GO_ON=1`).
+    /// One of those whose programs let every lane go on past a kill, as the later cards' do (`SUSPECT_NATIVE_KILLS_GO_ON=1`), or a later one under Wine,
+    /// where those of glass do too (`emit::Radeon::LaterGoingOn`).
     pub going_on: bool,
+    /// One of Intel's with Intel's own driver (`emit::set_intel`): not under Wine.
+    pub intel: bool,
     /// The most lanes of a wave.
     pub lanes: u32,
     /// It traces rays out of ordinary programs (DXR 1.1). Else no program for it does: every ray hits nothing.
@@ -66,7 +69,7 @@ const NO_RAYS: &str = "-without-rays";
 /// What stands behind the lanes of AMD's, by [`Card::rdna2`]. (Programs made before there were two kinds had nothing there: they are made again.)
 const RDNA2: &str = "-rdna2";
 const LATER: &str = "-later";
-/// Behind [`RDNA2`], by [`Card::going_on`].
+/// Behind [`RDNA2`] or [`LATER`], by [`Card::going_on`].
 const GOING_ON: &str = "-going-on";
 /// What stands behind that where something is tried, and [`Card::tries`].
 const TRIES: &str = "-try";
@@ -77,9 +80,10 @@ pub fn is_rdna2(device: u32) -> bool {
 }
 
 impl std::fmt::Display for Card {
-    /// One word, for the name of a file: `nvidia-32`, `amd-64-rdna2`.
+    /// One word, for the name of a file: `nvidia-32`, `amd-64-rdna2`, `intel-32`. (Intel's were `other` until there was care for them, and are made
+    /// again.)
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let maker = if self.nvidia { "nvidia" } else if self.amd { "amd" } else { "other" };
+        let maker = if self.nvidia { "nvidia" } else if self.amd { "amd" } else if self.intel { "intel" } else { "other" };
         let kind = if !self.amd { "" } else if self.rdna2 { RDNA2 } else { LATER };
         let on = if self.going_on { GOING_ON } else { "" };
         write!(f, "{maker}-{}{kind}{on}", self.lanes)?;
@@ -103,11 +107,12 @@ impl std::str::FromStr for Card {
         let (word, rdna2) = word.strip_suffix(RDNA2).map_or((word, false), |word| (word, true));
         let (word, later) = word.strip_suffix(LATER).map_or((word, false), |word| (word, true));
         let (maker, lanes) = word.split_once('-').ok_or(())?;
-        if (maker == "amd") != (rdna2 || later) || rdna2 && later || going_on && !rdna2 || tries != 0 && maker != "amd" {
+        if (maker == "amd") != (rdna2 || later) || rdna2 && later || going_on && maker != "amd" || tries != 0 && maker != "amd" {
             return Err(());
         }
         let lanes = lanes.parse().map_err(|_| ())?;
-        matches!(maker, "nvidia" | "amd" | "other").then_some(Self { nvidia: maker == "nvidia", amd: maker == "amd", rdna2, going_on, lanes, rays, tries }).ok_or(())
+        let card = Self { nvidia: maker == "nvidia", amd: maker == "amd", rdna2, going_on, intel: maker == "intel", lanes, rays, tries };
+        matches!(maker, "nvidia" | "amd" | "intel" | "other").then_some(card).ok_or(())
     }
 }
 
@@ -220,10 +225,12 @@ pub fn set_card(card: Card) {
     emit::set_radeon(card.amd.then_some(match (card.rdna2, card.going_on) {
         (true, false) => emit::Radeon::Rdna2,
         (true, true) => emit::Radeon::Rdna2GoingOn,
-        (false, _) => emit::Radeon::Later,
+        (false, false) => emit::Radeon::Later,
+        (false, true) => emit::Radeon::LaterGoingOn,
     }));
     emit::set_radeon_tries(if card.amd { card.tries & !TRY_FOG } else { 0 });
     TRIES_FOG.store(card.amd && card.tries & TRY_FOG != 0, Relaxed);
+    emit::set_intel(card.intel);
     // (Intel's Arc A series has none, and refused two programs in five for asking.)
     emit::set_host_sparing_barycentrics(!card.nvidia && !card.amd);
     emit::set_host_max_wave(card.lanes);
@@ -415,8 +422,13 @@ fn exact(hash: u64) -> bool {
 
 /// Whether the converter makes program `hash` otherwise than for the pack of the version before, on this card ([`set_card`]).
 fn anew(hash: u64) -> bool {
-    if emit::host_amd() && SHORT_PLACES.contains(&hash) || exact(hash) {
+    // (Atomics of buffers with a format, wherever a program has some.)
+    if emit::intel() {
         return true;
+    }
+    // (Their pack has a version of its own, and the one before has all the others already.)
+    if emit::host_amd() {
+        return emit::LEAVE_AT_THE_KILL.contains(&hash) || emit::RAIN.contains(&hash);
     }
     IDLE_SINCE.contains(&hash) || COUNTS.contains(&hash) || TILES.contains(&hash) || AGREED.contains(&hash) || ROUNDS.contains(&hash) || RULED.contains(&hash) || PLANTS.contains(&hash) || FENCED.contains(&hash) || RAYS.contains(&hash) || CABLES.contains(&hash) || [GRID, GLASS, BALANCE, PANES].contains(&hash) || STOPS.binary_search(&hash).is_ok() || PATTERNS.binary_search(&hash).is_ok() || SUBNORMAL.contains(&hash) || emit::has_light_in_order(hash) || emit::has_thirds(hash) || emit::has_wide_lens(hash) || emit::has_told_strands(hash)
 }
@@ -1040,7 +1052,7 @@ fn make_of<C: AsRef<[u8]> + Sync>(
 mod tests {
     use super::*;
 
-    const CARD: Card = Card { nvidia: true, amd: false, rdna2: false, going_on: false, lanes: 32, rays: true, tries: 0 };
+    const CARD: Card = Card { nvidia: true, amd: false, rdna2: false, going_on: false, intel: false, lanes: 32, rays: true, tries: 0 };
     const AMDS: Card = Card { nvidia: false, amd: true, lanes: 64, ..CARD };
     /// Which card programs are made for is one thing for the whole process: the tests that say it go one after another.
     static HOST: Mutex<()> = Mutex::new(());
@@ -1051,13 +1063,15 @@ mod tests {
 
     #[test]
     fn a_kind_of_card_is_one_word() {
-        let all = [CARD, AMDS, Card { rdna2: true, ..AMDS }, Card { rdna2: true, going_on: true, ..AMDS }, Card { nvidia: false, lanes: 16, ..CARD }];
+        let other = Card { nvidia: false, lanes: 16, ..CARD };
+        let all = [CARD, AMDS, Card { rdna2: true, ..AMDS }, Card { rdna2: true, going_on: true, ..AMDS }, Card { going_on: true, ..AMDS }, other, Card { intel: true, ..other }];
         for card in all.into_iter().chain(all.map(|card| Card { rays: false, ..card })) {
             assert_eq!(card.to_string().parse(), Ok(card));
         }
         // (The name of the files that are there already.)
         assert_eq!((CARD.to_string(), Card { rays: false, ..CARD }.to_string()), ("nvidia-32".into(), "nvidia-32-without-rays".into()));
         assert_eq!("".parse::<Card>(), Err(()));
+        assert_eq!([other, Card { intel: true, ..other }].map(|card| card.to_string()), ["other-16", "intel-16"]);
         let tried = Card { tries: 3, rays: false, ..AMDS };
         assert_eq!((tried.to_string(), tried.to_string().parse()), ("amd-64-later-try3-without-rays".into(), Ok(tried)));
         let tried = Card { rdna2: true, going_on: true, tries: 1, ..AMDS };
@@ -1065,10 +1079,11 @@ mod tests {
         assert_eq!([None, Some(""), Some("0"), Some("exits"), Some(" exits ,other")].map(tries), [0, 0, 0, 1, 1]);
         assert_eq!(tries(Some("all")).count_ones() as usize, emit::TRIES.len() + 1);
         assert_eq!([Some("fog"), Some("exits,fog")].map(tries), [TRY_FOG, TRY_FOG | 1]);
-        for no in ["nvidia-32-try1", "amd-64-later-try", "matrox-32", "amd-64", "nvidia-32-rdna2", "amd-64-later-rdna2", "amd-64-later-going-on", "nvidia-32-going-on"] {
+        for no in ["nvidia-32-try1", "amd-64-later-try", "matrox-32", "amd-64", "nvidia-32-rdna2", "amd-64-later-rdna2", "nvidia-32-going-on", "intel-32-later", "intel-32-try1"] {
             assert_eq!(no.parse::<Card>(), Err(()), "{no}");
         }
         assert_eq!(Card { rdna2: true, rays: false, ..AMDS }.to_string(), "amd-64-rdna2-without-rays");
+        assert_eq!(Card { going_on: true, ..AMDS }.to_string(), "amd-64-later-going-on");
     }
 
     #[test]
@@ -1196,6 +1211,7 @@ mod tests {
 
     #[test]
     fn the_programs_that_stop_at_the_loops_limit_stand_in_order() {
+        let _host = host();
         assert!(STOPS.is_sorted_by(|a, b| a < b));
         assert!(anew(STOPS[0]) && anew(STOPS[STOPS.len() - 1]) && anew(GLASS) && !anew(TURNS));
         assert!(PATTERNS.is_sorted() && anew(PATTERNS[0]) && anew(PATTERNS[54]));
@@ -1249,12 +1265,12 @@ mod tests {
 
     #[test]
     fn the_light_of_the_pack_before_is_made_again() {
+        let _host = host();
         assert!(anew(0x39f0_e9ae_b156_a61c) && anew(0xb538_852f_58c9_9307));
         assert!(!anew(0x1171_43a2_78e9_a631) && !anew(0x2dc3_64df_5d32_78b8) && !anew(1));
     }
 
-    /// The pass that gathers the light in fog, in all its forms but one, and that for the light of lamps where it is asked for: so an AMD card's pack
-    /// has them made again, and no other's.
+    /// The pass that gathers the light in fog, in all its forms but one, and that for the light of lamps where it is asked for: on an AMD card, and no other.
     #[test]
     fn the_light_in_fog_counts_exactly_on_amds_cards_alone() {
         let _host = host();
@@ -1263,11 +1279,22 @@ mod tests {
         let tried = Card { tries: TRY_FOG, ..AMDS };
         for (card, are) in [(CARD, 0), (Card { tries: TRY_FOG, ..CARD }, 0), (Card { nvidia: false, ..CARD }, 0), (AMDS, 31), (Card { rdna2: true, ..AMDS }, 31), (Card { tries: 15, ..AMDS }, 31), (tried, 63)] {
             set_card(card);
-            assert_eq!([exact, anew].map(|f| fog.iter().filter(|&&hash| f(hash)).count()), [are; 2], "{card}");
+            assert_eq!(fog.iter().filter(|&&hash| exact(hash)).count(), are, "{card}");
             assert!(are == 0 || EXACT.into_iter().all(exact), "{card}");
             assert!(![1, 0xc7fe_ccae_4e01_e454].into_iter().any(exact), "{card}");
         }
         set_card(CARD);
+    }
+
+    /// The pack before has the rest of an AMD card's already, and the other cards' has nothing of these.
+    #[test]
+    fn an_amd_cards_pack_makes_only_its_own_changes_again() {
+        let _host = host();
+        let theirs = || emit::LEAVE_AT_THE_KILL.into_iter().chain(emit::RAIN);
+        set_card(AMDS);
+        assert!(theirs().all(anew) && ![STOPS[0], GLASS, SHORT_PLACES[0], EXACT[0], 1].into_iter().any(anew));
+        set_card(CARD);
+        assert!(!theirs().any(anew) && anew(STOPS[0]) && anew(GLASS));
     }
 
     #[test]
@@ -1321,6 +1348,25 @@ mod tests {
     fn each_of_ours_that_traces_has_a_form_that_does_not() {
         let (tracing, fit) = ours::tracing();
         assert!(tracing == 64 && fit, "{tracing} trace");
+    }
+
+    /// Those of ours that count in a buffer with a format (Mandy's list) have a form of their own on Intel's cards, and on no other.
+    /// (Two of them count nothing once their rays are gone.)
+    #[test]
+    fn ours_count_by_the_format_on_intels_cards_alone() {
+        let _host = host();
+        for (rays, own) in [(true, 21), (false, 19)] {
+            let codes = |card: Card| {
+                set_card(Card { rays, ..card });
+                ours::codes()
+            };
+            let other = Card { nvidia: false, ..CARD };
+            let (usual, typed) = (codes(other), codes(Card { intel: true, ..other }));
+            let changed = usual.iter().zip(&typed).filter(|(a, b)| a.1 != b.1).count();
+            assert_eq!(changed, own, "rays {rays}");
+            assert!(codes(CARD) == usual && codes(Card { nvidia: false, amd: true, ..CARD }) == usual, "rays {rays}");
+        }
+        set_card(CARD);
     }
 
     #[test]

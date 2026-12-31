@@ -156,6 +156,23 @@ fn a_structure_is_as_big_as_what_the_card_takes_for_it() {
     assert!(said.is_empty(), "{}", said.join(" | "));
 }
 
+#[test]
+fn what_is_brought_up_to_date_is_built_fast_on_intels_newer_cards() {
+    use crate::render::card::{Intel, TEST_INTEL};
+    let wanted = |kind, flags| Inputs::new(kind, flags, 1, 0).wanted();
+    let moving = ALLOW_UPDATE | FAST_TRACE | ALLOW_COMPACTION;
+    for (card, fast) in [(None, false), (Some(Intel::First), false), (Some(Intel::Second), true), (Some(Intel::Other), true)] {
+        TEST_INTEL.set(card);
+        let said = [moving, moving | PERFORM_UPDATE, FAST_TRACE, ALLOW_UPDATE].map(|flags| wanted(BOTTOM, flags));
+        let of_instances = [FAST_TRACE | ALLOW_UPDATE, FAST_BUILD].map(|flags| wanted(TOP, flags));
+        TEST_INTEL.set(None);
+        let first = if fast { ALLOW_UPDATE | FAST_BUILD | ALLOW_COMPACTION } else { moving };
+        // (The first build and an update are of one kind; one that is never updated stays, and so do those of instances.)
+        assert_eq!(said, [first, first, FAST_TRACE, ALLOW_UPDATE], "{card:?}");
+        assert_eq!(of_instances, [FAST_TRACE | ALLOW_UPDATE, FAST_TRACE], "{card:?}");
+    }
+}
+
 /// Numbers that look like chance and are the same every time.
 fn chance(seed: &mut u64) -> u32 {
     *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);

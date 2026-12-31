@@ -121,19 +121,32 @@ pub(super) fn kind(card: &str) -> &str {
     card.rsplit_once(KIND).map_or("", |c| c.1)
 }
 
-/// The kind of a card, by its maker's number and its own and the most lanes of a wave it runs, as Darner tells its converter.
-fn kind_of(maker: u32, number: u32, device: &ID3D12Device, rays: bool) -> suspect_pack::Card {
+/// The most lanes of a wave the card runs.
+fn lanes_of(device: &ID3D12Device) -> u32 {
     let mut waves = D3D12_FEATURE_DATA_D3D12_OPTIONS1::default();
     // SAFETY: a structure of the size the query writes. Where the device does not know it, it stays at nought.
     let known = unsafe { device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, (&raw mut waves).cast(), size_of_val(&waves) as u32) }.is_ok();
+    if known { waves.WaveLaneCountMax } else { 32 }
+}
+
+/// Whether every lane goes on past a kill where the programs of an AMD card would leave (`suspect_pack::Card::going_on`): on the later ones under Wine, by
+/// Mesa's driver, unless the player says no (`asked`); on RX 6000 cards only if they say so.
+fn go_on(rdna2: bool, wine: bool, asked: Option<&str>) -> bool {
+    let asked = asked.map(str::trim);
+    if rdna2 { asked == Some("1") } else { wine && asked != Some("0") }
+}
+
+/// The kind of a card, by its maker's number and its own and the most lanes of a wave it runs, as Darner tells its converter. Under Wine (`wine`)
+/// Intel's cards have another compiler than Intel's own, and stay with those no maker's care is for.
+fn kind_of(maker: u32, number: u32, lanes: u32, rays: bool, wine: bool) -> suspect_pack::Card {
     let amd = maker == 0x1002;
     let rdna2 = amd && suspect_pack::is_rdna2(number);
-    let going_on = rdna2 && std::env::var("SUSPECT_NATIVE_KILLS_GO_ON").is_ok_and(|on| on.trim() == "1");
+    let going_on = amd && go_on(rdna2, wine, std::env::var("SUSPECT_NATIVE_KILLS_GO_ON").ok().as_deref());
     // (`SUSPECT_NATIVE_AMD_FIXES=1`: what is a correction.)
     let fixes = std::env::var("SUSPECT_NATIVE_AMD_FIXES").is_ok_and(|v| v.trim() == "1");
     let tries = suspect_pack::tries(std::env::var("SUSPECT_NATIVE_RADEON_TRY").ok().as_deref()) | suspect_pack::tries(fixes.then_some("ballots"));
     let tries = if amd { tries } else { 0 };
-    suspect_pack::Card { nvidia: maker == 0x10de, amd, rdna2, going_on, lanes: if known { waves.WaveLaneCountMax } else { 32 }, rays, tries }
+    suspect_pack::Card { nvidia: maker == 0x10de, amd, rdna2, going_on, intel: maker == 0x8086 && !wine, lanes, rays, tries }
 }
 
 fn read(said: &str) -> Option<Result<String>> {
@@ -292,7 +305,8 @@ fn find() -> Result<String, String> {
             let version: Vec<_> = (0..4).rev().map(|i| (driver >> (16 * i) & 0xffff).to_string()).collect();
             if lacks.is_empty() {
                 let how = if can.in_place { "" } else { BY_COPIES };
-                return Ok(format!("{name}, driver {}{how}{KIND}{}", version.join("."), kind_of(said.VendorId, said.DeviceId, &device, can.traces())));
+                let kind = kind_of(said.VendorId, said.DeviceId, lanes_of(&device), can.traces(), crate::sdk_offer::on_wine());
+                return Ok(format!("{name}, driver {}{how}{KIND}{kind}", version.join(".")));
             }
             // (With the driver's version and Direct3D's: either may lack what the card can do.)
             let why = format!("{name}, driver {}, {}, lacks {}", version.join("."), runtime(), lacks.join(", "));
@@ -318,6 +332,28 @@ mod tests {
         assert!(enough.traces() && without.iter().all(|c| c.lacks().is_empty() && !c.traces()));
         assert_eq!(Can { model: 0x65, barriers: false, ..enough }.lacks().len(), 2);
         assert!(Can { in_place: false, ..enough }.lacks().is_empty(), "what the processor writes goes by copies there");
+    }
+
+    /// Only the later cards under Wine have panes of glass go on by themselves, and only RX 6000 ones have to be told to.
+    #[test]
+    fn lanes_go_on_past_a_kill_under_wine_or_as_asked() {
+        let kinds = [(false, false), (false, true), (true, false), (true, true)];
+        let of = |asked| kinds.map(|(rdna2, wine)| go_on(rdna2, wine, asked));
+        assert_eq!(of(None), [false, true, false, false]);
+        assert_eq!(of(Some(" 1 ")), [false, true, true, true]);
+        assert_eq!(of(Some("0")), [false; 4]);
+        assert_eq!([false, true].map(|wine| kind_of(0x1002, 0x7550, 64, true, wine).to_string()), ["amd-64-later", "amd-64-later-going-on"]);
+    }
+
+    /// Intel's cards have a kind of their own with Intel's own driver; under Wine, and with a maker nobody here has care for, it is `other`.
+    #[test]
+    fn a_cards_kind_is_told_by_its_maker() {
+        let of = |maker, number, lanes, wine| kind_of(maker, number, lanes, true, wine).to_string();
+        for wine in [false, true] {
+            assert_eq!([of(0x10de, 0x2820, 32, wine), of(0x1002, 0x73df, 64, wine)], ["nvidia-32", "amd-64-rdna2"]);
+        }
+        assert_eq!([of(0x8086, 0xe20b, 32, false), of(0x8086, 0xe20b, 32, true), of(0x5143, 1, 32, false)], ["intel-32", "other-32", "other-32"]);
+        assert_eq!(kind_of(0x10de, 1, 32, false, false).to_string(), "nvidia-32-without-rays");
     }
 
     #[test]

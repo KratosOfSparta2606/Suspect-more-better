@@ -77,11 +77,18 @@ pub(super) fn known(places: &Places) -> Vec<PathBuf> {
 pub(super) fn kept(device: &ID3D12Device, queue: &ID3D12CommandQueue, folder: Option<&Path>) -> (Option<Compiled>, Option<Drawn>, Vec<Wanted>) {
     let Some(folder) = folder else { return (None, None, Vec::new()) };
     let say = |why: String| tracing::warn!(why, "PC renderer: pipelines are not kept");
-    let compiled = compiled::card(device).and_then(|head| Compiled::open(folder, head));
+    let compiled = compiled::card(device).and_then(|head| {
+        Compiled::open(folder, head).or_else(|why| {
+            let read = Compiled::open_to_read(folder, head).map_err(|_| why.clone())?;
+            tracing::warn!(why, "PC renderer: another program is at the compiled pipelines: the {} there are used, and new ones are not kept in this run", read.len());
+            Ok(read)
+        })
+    });
     let compiled = compiled.and_then(|all| sampler_places::hold(device, queue, folder).map(|()| all)).map_err(say).ok();
-    if compiled.is_some() {
+    if let Some(all) = &compiled {
         let own = driver::with_its_own(device);
-        tracing::info!("PC renderer: compiled pipelines are kept in {}; what Windows and the driver keep of them {own}", folder.display());
+        let are = if all.keeps() { "kept" } else { "read" };
+        tracing::info!("PC renderer: compiled pipelines are {are} in {}; what Windows and the driver keep of them {own}", folder.display());
     }
     match Drawn::open(folder) {
         Ok((drawn, before)) => (compiled, Some(drawn), before),
@@ -132,7 +139,7 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
     super::renewed::say_short(&pack);
     super::renewed::say_far_leaves(&pack);
     let most = std::env::var("SUSPECT_NATIVE_PC_RENDER_PIPELINES").ok().and_then(|v| v.trim().parse().ok()).unwrap_or_else(kept_here);
-    let pipelines = Pipelines::with(&device, pack.clone(), PIPELINE_THREADS, compiled)?.at_most(most).without(broken(&device, folder.as_deref())).guarded(without_it);
+    let pipelines = Pipelines::with(&device, pack.clone(), super::filling::with_room(PIPELINE_THREADS, true), compiled)?.at_most(most).without(broken(&device, folder.as_deref())).guarded(without_it);
     let space = Arc::new(Space::new(&device)?);
     let near = rest_near(crate::engine::threads::one_queue(), card::radeon().is_some(), std::env::var("SUSPECT_NATIVE_PC_RENDER_NEAR").ok().as_deref());
     tracing::info!("PC renderer: targets and depth rest in {}", if near { "the graphics queue's own layout" } else { "COMMON" });

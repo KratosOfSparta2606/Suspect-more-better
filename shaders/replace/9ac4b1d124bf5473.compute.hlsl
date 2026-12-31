@@ -204,6 +204,7 @@
 //   whether the order-dependent accumulator values (ties, v19's bit 31) differ visibly under a host traversal.
 
 #include "view_heap_layout.hlsli"
+#include "heap_counts.hlsli"
 
 static uint _583;
 
@@ -2847,7 +2848,7 @@ void comp_main()
                     uint _3128 = _3110 * 4u;
                     uint _3142 = _3128 + shift_T5_100;
                     uint _3151;
-                    heap_RWByteAddressBuffer(view_T5_100).InterlockedAdd((min(((_3142 < shift_T5_100) ? _3128 : _3142), 2147483584u) >> 2u) * 4 + 0, _3116, _3151);
+                    HEAP_COUNTS(heap_RWByteAddressBuffer, view_T5_100).InterlockedAdd((min(((_3142 < shift_T5_100) ? _3128 : _3142), 2147483584u) >> 2u) * 4 + 0, _3116, _3151);
                 }
             }
             _3108 = 1u ^ uint(_3111);

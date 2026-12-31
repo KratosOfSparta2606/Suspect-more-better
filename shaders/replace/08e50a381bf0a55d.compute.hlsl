@@ -85,6 +85,7 @@
 
 #include "thirds.hlsli"
 #include "view_heap_layout.hlsli"
+#include "heap_counts.hlsli"
 
 static uint _591;
 static bool _19957;
@@ -6061,7 +6062,7 @@ void comp_main()
                     uint _18532 = asuint(asfloat(view_shifts.Load<uint>((min((min(_18524, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                     uint _18533 = _18519 + _18532;
                     uint _18541;
-                    heap_RWByteAddressBuffer(min(_18524, NULL_SLOT)).InterlockedAdd((min(((_18533 < _18532) ? _18519 : _18533), 2147483584u) >> 2u) * 4 + 0, _18507, _18541);
+                    HEAP_COUNTS(heap_RWByteAddressBuffer, min(_18524, NULL_SLOT)).InterlockedAdd((min(((_18533 < _18532) ? _18519 : _18533), 2147483584u) >> 2u) * 4 + 0, _18507, _18541);
                 }
             }
             _18498 = 1u ^ uint(_18502);
@@ -6106,7 +6107,7 @@ void comp_main()
                     uint _18593 = asuint(asfloat(view_shifts.Load<uint>((min((min(_18585, 2097151u) << 2u), 2147483584u) >> 2u) * 4 + 0)));
                     uint _18594 = _18580 + _18593;
                     uint _18602;
-                    heap_RWByteAddressBuffer(min(_18585, NULL_SLOT)).InterlockedAdd((min(((_18594 < _18593) ? _18580 : _18594), 2147483584u) >> 2u) * 4 + 0, _18568, _18602);
+                    HEAP_COUNTS(heap_RWByteAddressBuffer, min(_18585, NULL_SLOT)).InterlockedAdd((min(((_18594 < _18593) ? _18580 : _18594), 2147483584u) >> 2u) * 4 + 0, _18568, _18602);
                 }
             }
             _18559 = 1u ^ uint(_18563);

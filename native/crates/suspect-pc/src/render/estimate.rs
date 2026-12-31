@@ -266,6 +266,14 @@ struct Tables {
 
 type Groups = (Part, [u32; 2], u32);
 
+/// The engine makes the light itself in frame `now`, if the rays of its probes were `last` answered in that one or not long ago. (One frame without says
+/// nothing. Its lists are recorded by several threads, and the one that resolves the light may be the first; and the engine leans on the frames before.
+/// Whoever put the light over the picture for just those frames made all that no lamp lights dark at night, and bright again some frames later.)
+fn makes_its_own(last: u64, now: u64) -> bool {
+    const NOT_LONG: u64 = 60;
+    last != u64::MAX && now.saturating_sub(last) <= NOT_LONG
+}
+
 struct Passes {
     signature: ID3D12RootSignature,
     parts: Vec<ID3D12PipelineState>,
@@ -297,13 +305,15 @@ pub(super) struct Estimate {
     colours: Mutex<Option<Colours>>,
     /// The frame the rays of the engine's probes last were answered in.
     answered: AtomicU64,
+    /// The frame whose light was resolved last.
+    resolved: AtomicU64,
     /// The roles somebody followed already (for the log).
     said: AtomicU32,
 }
 
 impl Default for Estimate {
     fn default() -> Estimate {
-        Estimate { without_rays: AtomicBool::new(!crate::render::light::rays()), passes: OnceLock::new(), colours: Mutex::default(), depth: Mutex::default(), answered: AtomicU64::new(u64::MAX), said: AtomicU32::new(0) }
+        Estimate { without_rays: AtomicBool::new(!crate::render::light::rays()), passes: OnceLock::new(), colours: Mutex::default(), depth: Mutex::default(), answered: AtomicU64::new(u64::MAX), resolved: AtomicU64::new(u64::MAX), said: AtomicU32::new(0) }
     }
 }
 
@@ -667,7 +677,13 @@ impl Recorder {
                         *self.r.estimate.depth.lock().unwrap_or_else(|e| e.into_inner()) = Some(noted);
                     }
                     // (With their rays answered the engine has made the light itself.)
-                    let answered = self.r.estimate.answered.load(Relaxed) == self.r.space.frames();
+                    let now = self.r.space.frames();
+                    let last = self.r.estimate.answered.load(Relaxed);
+                    self.r.estimate.resolved.store(now, Relaxed);
+                    let answered = wanted.probes && makes_its_own(last, now);
+                    if answered && last != now {
+                        self.r.why("light estimate: the engine's light stayed in a frame whose rays were not answered before it");
+                    }
                     let parts = [GATHERED[0], GATHERED[1], GATHERED[2], (Part::Raise, groups, 1)];
                     let parts = &parts[..parts.len() - usize::from(answered)];
                     let camera = if wanted.probes { self.camera(pipe, &CAMERA) } else { None };
@@ -778,7 +794,11 @@ impl Recorder {
             // (As many as there may be; those past the list's end do nothing.)
             p.answer(list, &given, [a, b, c, d, e, f, light].map(|s| s.2), (light.1 / 4) as u32);
             self.forget_state(1);
-            self.r.estimate.answered.store(self.r.space.frames(), Relaxed);
+            let now = self.r.space.frames();
+            self.r.estimate.answered.store(now, Relaxed);
+            if self.r.estimate.resolved.load(Relaxed) == now {
+                self.r.why("light estimate: the rays of a frame were answered in a list recorded after the one that resolves its light");
+            }
             self.say_once(Role::Probes, size, share);
         }
     }
