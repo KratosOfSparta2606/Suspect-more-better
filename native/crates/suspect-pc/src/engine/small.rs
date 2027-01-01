@@ -24,10 +24,7 @@ extern "system" fn level(distance: f32, thresholds: *const f32, count: u32, scal
     };
     // (What cannot be compared counts as reached, as in the engine's.)
     let passed = thresholds.iter().position(|&t| t > distance).unwrap_or(thresholds.len());
-    // Keep close-up textures (passed == 0: hero skin, nearby NPCs, posters) at full mip 3 under "1 level down".
-    let coarser = COARSER.load(Relaxed);
-    let drop = if passed == 0 { coarser.saturating_sub(1) } else { coarser };
-    3u32.saturating_sub(passed as u32).saturating_sub(drop)
+    3u32.saturating_sub(passed as u32).saturating_sub(COARSER.load(Relaxed))
 }
 
 /// How far each of three kinds of reflected light reaches, for each quality of it: four numbers a kind, of which the engine divides by the difference
@@ -256,9 +253,7 @@ mod tests {
         assert_eq!(levels(4.0), [3, 2, 1, 0, 0, 0]);
         assert_eq!(level(5.0, std::ptr::null(), 0, 1.0), 3);
         leave_out_levels(1);
-        assert_eq!(levels(1.0), [3, 3, 1, 0, 0, 0]);
-        leave_out_levels(2);
-        assert_eq!(levels(1.0), [2, 2, 0, 0, 0, 0]);
+        assert_eq!(levels(1.0), [2, 2, 1, 0, 0, 0]);
         leave_out_levels(0);
     }
 

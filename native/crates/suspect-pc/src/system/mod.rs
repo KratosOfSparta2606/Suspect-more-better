@@ -227,11 +227,11 @@ fn reading_threads() -> usize {
     std::thread::available_parallelism().map_or(4, |n| n.get() / 4).clamp(2, 6)
 }
 
-/// How much of the world the game should aim for at first with a card of so many bytes: for one with less than 10 GiB, a quarter of them
-/// (Aim grows upward automatically while VRAM has room, and can pull back down to this floor during long open-world play).
+/// How much of the world the game should aim for at first with a card of so many bytes: for one with less than 10 GiB, a third of them. Where they are the
+/// PC's (`shared`), no less than the least a player can choose in the menu.
 fn small_card(bytes: u64, shared: bool) -> Option<u64> {
     const LEAST: u64 = 2000 << 20;
-    (bytes != 0 && bytes < 10 << 30).then_some((bytes / 4).max(if shared { LEAST } else { 0 }))
+    (bytes != 0 && bytes < 10 << 30).then_some((bytes / 3).max(if shared { LEAST } else { 0 }))
 }
 
 /// The engine begins a frame: once a second what it aims to have follows the room on the card, if that has little memory.
