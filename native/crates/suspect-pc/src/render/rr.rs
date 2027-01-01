@@ -751,13 +751,46 @@ pub(super) fn guides(device: &ID3D12Device, list: &ID3D12GraphicsCommandList7, f
     Ok((guides, motion))
 }
 
+/// Motion and depth context for cleaning moving-shadow ghost trails in Ray Reconstruction.
+pub(super) struct ShadowMotion<'a> {
+    pub(super) depth: &'a Tex,
+    pub(super) vectors: &'a Tex,
+    pub(super) scale: [f32; 2],
+    pub(super) inverted: bool,
+    pub(super) reset: bool,
+    pub(super) exposure: f32,
+}
+
 /// Records what makes the picture without values no light has, and the mask of the points whose earlier frames count for little, for raw
 /// reflections. `None`: the library gets the engine's picture.
+#[cfg(test)]
 pub(super) fn light(device: &ID3D12Device, list: &ID3D12GraphicsCommandList7, color: &Tex, mask: Option<&Tex>, render: [u32; 2]) -> Option<[ID3D12Resource; 2]> {
+    light_with_motion(device, list, color, mask, None, render)
+}
+
+/// Like [`light`], with depth and motion vectors so moving shadows on static surfaces mark the bias mask too.
+pub(super) fn light_with_motion(
+    device: &ID3D12Device,
+    list: &ID3D12GraphicsCommandList7,
+    color: &Tex,
+    mask: Option<&Tex>,
+    motion: Option<ShadowMotion>,
+    render: [u32; 2],
+) -> Option<[ID3D12Resource; 2]> {
     let as_it_is = |t: &Tex| t.view_format(0, false, 0).map(|f| plain(DXGI_FORMAT(f as i32)));
     let Some(format) = as_it_is(color) else { return lacks("a clean picture", "the picture cannot be read") };
     let mask = mask.and_then(|m| Some((&m.resource, as_it_is(m)?)));
-    match light::record(device, list, (&color.resource, format), mask, render) {
+    let motion = motion.and_then(|m| {
+        Some(light::Motion {
+            depth: (&m.depth.resource, as_it_is(m.depth)?),
+            vectors: (&m.vectors.resource, as_it_is(m.vectors)?),
+            scale: m.scale,
+            inverted: m.inverted,
+            reset: m.reset,
+            exposure: m.exposure,
+        })
+    });
+    match light::record(device, list, (&color.resource, format), mask, motion, render) {
         Ok(made) => {
             has("a clean picture");
             Some(made)

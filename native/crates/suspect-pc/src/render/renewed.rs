@@ -154,7 +154,7 @@ fn far_leaves() -> bool {
 /// made: it is no program, and the pack's runs.)
 static LIGHT_ONCE: &[u8] = include_bytes!("../../shaders/programs/34fb51b8a0312e82.once.tabled.dxil");
 /// Whether it runs where nobody says. (`true` once it is the faster one, measured alone against 3.2.2.)
-const LIGHT_ONCE_USUAL: bool = false;
+const LIGHT_ONCE_USUAL: bool = true;
 
 /// Whether [`LIGHT_ONCE`] is wanted.
 fn light_once() -> bool {
@@ -403,7 +403,7 @@ pub(super) fn say_light_once(pack: &Pack) {
         "no; that is for NVIDIA's cards under Windows"
     } else if steady_runs() {
         "no; the steady light has a program of its own"
-    } else if pack.program(RESOLVE, Stage::Compute).is_ok_and(|there| *there.code == *LIGHT_ONCE) {
+    } else if pack.program(RESOLVE, Stage::Compute).is_ok_and(|there| once(Stage::Compute, &there.code).is_some()) {
         "yes, in 34fb51b8a0312e82"
     } else {
         "no; the pack's 34fb51b8a0312e82 is of another form"

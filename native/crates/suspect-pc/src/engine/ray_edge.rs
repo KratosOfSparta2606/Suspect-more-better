@@ -503,7 +503,7 @@ unsafe fn place(base: usize) -> Result<(), String> {
 
 /// Call before the game runs.
 pub(super) fn install(base: usize) {
-    title_code::on_request(
+    title_code::guard(
         "SUSPECT_NATIVE_RAYS_HOLD",
         "what is at the edge of its size stays in what rays see",
         "it can come and go in reflections",

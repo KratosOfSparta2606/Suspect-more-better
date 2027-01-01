@@ -504,6 +504,7 @@ fn mirrored_things_move_as_they_do_behind_the_mirror() {
 
 #[test]
 fn the_picture_is_cleaned_and_a_lone_spark_is_not_kept() {
+    let _one = held(&MEASURES);
     let Some(gpu) = Gpu::get() else { return };
     let all = Textures::new(&gpu.device).unwrap();
     let (picture, mask) = (made(&all, 0x100, SIZE, 10, 5), made(&all, 0x200, SIZE, 61, 5));
@@ -543,6 +544,55 @@ fn the_picture_is_cleaned_and_a_lone_spark_is_not_kept() {
     // The engine's own mask goes before.
     let (_, trust) = run(Some(&mask));
     assert_eq!([trust(4, 4), trust(7, 4)], [0, 255]);
+    assert!(gpu.complaints().is_empty(), "{:?}", gpu.complaints());
+}
+
+#[test]
+fn a_shadow_that_leaves_still_ground_is_not_kept() {
+    let _one = held(&MEASURES);
+    let Some(gpu) = Gpu::get() else { return };
+    let all = Textures::new(&gpu.device).unwrap();
+    let picture = made(&all, 0x100, SIZE, 10, 5);
+    let depth = made(&all, 0x300, SIZE, 20, 2);
+    let vectors = made(&all, 0x400, SIZE, 34, 5);
+
+    const SUN: u16 = 0x3800;   // 0.5
+    const SHADE: u16 = 0x2c00; // 0.0625
+
+    fill(&gpu, &depth, DXGI_FORMAT_R32_TYPELESS, 4, |_, _| 0.01f32.to_bits());
+    fill(&gpu, &vectors, DXGI_FORMAT_R16G16_FLOAT, 4, |_, _| 0);
+
+    let step = |reset: bool| {
+        let mut out = None;
+        gpu.run(|l| {
+            let m = ShadowMotion { depth: &depth, vectors: &vectors, scale: [1.0, 1.0], inverted: true, reset, exposure: 1.0 };
+            out = super::light_with_motion(&gpu.device, l, &picture, None, Some(m), SIZE);
+        });
+        let [_, trust] = out.unwrap();
+        let buffer = committed(&gpu.device, D3D12_HEAP_TYPE_DEFAULT, (PITCH * SIZE[1]).into(), D3D12_RESOURCE_FLAG_NONE);
+        gpu.copy_rows(&trust, &buffer, light::FORMATS[1], SIZE, PITCH, false);
+        let rows = gpu.read_buffer(&buffer, 0, (PITCH * SIZE[1]).into());
+        move |x: u32, y: u32| rows[(y * PITCH + x) as usize]
+    };
+
+    // Frame 1: a dark vehicle shadow covers [8..14, 4..11] on static ground, plus one lone noisy dark pixel at (22, 7).
+    fill_wide(&gpu, &picture.resource, DXGI_FORMAT_R16G16B16A16_FLOAT, |x, y| {
+        let v = if (8..14).contains(&x) && (4..11).contains(&y) || (x, y) == (22, 7) { SHADE } else { SUN };
+        halves([v, v, v, 0])
+    });
+    let first = step(true);
+    assert_eq!(first(10, 7), 0);
+
+    // Frame 2: the car drove forward; the road is sunlit everywhere while its motion vector is still zero.
+    fill_wide(&gpu, &picture.resource, DXGI_FORMAT_R16G16B16A16_FLOAT, |_, _| halves([SUN, SUN, SUN, 0]));
+    let uncovered = step(false);
+    assert!(uncovered(10, 7) >= 200, "uncovered shadow patch must mark reactive bias mask, got {}", uncovered(10, 7));
+    assert_eq!(uncovered(22, 7), 0, "lone 1-pixel shadow noise speckle must not trigger reactive mask");
+    assert_eq!(uncovered(2, 7), 0, "steady sunlit road must stay at zero");
+
+    // Frame 3: still sunlit — history caught up in one frame so temporal accumulation resumes cleanly.
+    let settled = step(false);
+    assert_eq!(settled(10, 7), 0);
     assert!(gpu.complaints().is_empty(), "{:?}", gpu.complaints());
 }
 

@@ -497,7 +497,7 @@ static MODEL: AtomicU32 = AtomicU32::new(OURS);
 fn ours(quality: i32, card: Arch) -> u32 {
     match quality {
         5 => PRESET_K,
-        1 | 2 if matches!(card, Arch::AmpereTuring | Arch::Ada) => PRESET_K,
+        1 | 2 if matches!(card, Arch::AmpereTuring | Arch::Ada | Arch::Blackwell) => PRESET_K,
         _ => PRESET_M,
     }
 }
@@ -782,7 +782,15 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
                     map.pointer(c"ViewToClipMatrix", projection.as_ptr().cast());
                     let clean = if hdr && (rr::raw() || found.raw) {
                         let mask = if rr::raw() { masks[0].as_deref() } else { None };
-                        rr::light(&renderer.device, list, &color, mask, render)
+                        let shadow_motion = rr::ShadowMotion {
+                            depth: &depth,
+                            vectors: &vectors,
+                            scale,
+                            inverted: said.inverted,
+                            reset: reset || asked.last != Some(true),
+                            exposure: number(0x194),
+                        };
+                        rr::light_with_motion(&renderer.device, list, &color, mask, Some(shadow_motion), render)
                     } else {
                         None
                     };
@@ -935,10 +943,10 @@ mod tests {
     #[test]
     fn an_rtx_20_30_or_40_gets_the_lighter_model_where_it_is_meant_for_it() {
         let of = |chosen, card| [1.0, 0.667, 0.58, 0.5, 0.333].map(|part| asked(chosen, quality(part), card));
-        for card in [Arch::AmpereTuring, Arch::Ada] {
+        for card in [Arch::AmpereTuring, Arch::Ada, Arch::Blackwell] {
             assert_eq!(of(OURS, card), [PRESET_K, PRESET_K, PRESET_K, PRESET_M, PRESET_M]);
         }
-        for card in [Arch::Blackwell, Arch::Other] {
+        for card in [Arch::Other] {
             assert_eq!(of(OURS, card), [PRESET_K, PRESET_M, PRESET_M, PRESET_M, PRESET_M]);
         }
         // What the player chose counts everywhere: a model, and the library's own choice (0).
