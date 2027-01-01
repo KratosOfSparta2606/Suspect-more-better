@@ -38,6 +38,52 @@
 
 ---
 
+## Quick Start (Prebuilt Release — Recommended)
+
+### 1. Download
+Download **`SMB-Launcher.exe`** and **`suspect-native.exe`** from the [**Releases**](https://github.com/rayansantouh2606-eng/Suspect-more-better/releases/latest) tab.
+
+> **Prerequisite:** Make sure the [Microsoft Visual C++ 2015–2022 x64 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe) is installed.
+
+### 2. Place the Files in the Right Folders
+Put **`SMB-Launcher.exe`** anywhere convenient (for example, your Desktop or `C:\SMB\`), and place **`suspect-native.exe`** in SMB's isolated local app folder:
+
+```text
+%LOCALAPPDATA%\SMB\
+└── native\
+    ├── suspect-native.exe          <-- Place downloaded suspect-native.exe here
+    ├── D3D12\                      (auto-extracted on first run)
+    ├── nvidia\                     (auto-fetched via launcher "Get DLSS")
+    └── home\
+        ├── cache-next\             (compiled shaders & DirectStorage cache)
+        ├── logs\                   (play logs: suspect-native-play-*.log)
+        └── data\7952987A\
+            ├── settings.ini        (graphics & upscaler settings)
+            ├── menu_style.ini      (console profile, aniso, tearing)
+            └── saves\              (your save files — isolated from official Suspect)
+```
+
+*(Quick way to open that folder: press `Win + R`, paste `%LOCALAPPDATA%\SMB\native`, create the folder if prompted, and copy `suspect-native.exe` into it.)*
+
+### 3. First-Time Setup in `SMB-Launcher.exe`
+1. Open **`SMB-Launcher.exe`** — the bottom-left pill should show **`SMB Native v3.3.0-smb.1.9.7`**.
+2. Point the launcher to your lawfully obtained game folder (containing `game_scarlett_master.exe`).
+3. Under **Graphics**, click **Get DLSS** (NVIDIA RTX) or **Get FSR** (AMD/Intel) if prompted so the launcher fetches the official upscaler DLLs automatically.
+4. Under **Graphics → Quality → Profile**, select **`SMB Hybrid (8GB)`** (for 8 GB GPUs) or **`Series X`** (for 12 GB+ GPUs).
+5. On your very first install, click **Prepare shaders now** (one-time local shader pack generation), then click **PLAY**.
+
+### 4. Migrating Saves from Official Suspect (Optional)
+SMB keeps its own isolated folder (`%LOCALAPPDATA%\SMB\`) so it never touches your official Suspect install. To copy your existing saves over, copy the contents of:
+- `%LOCALAPPDATA%\Suspect\native\home\data\7952987A\saves\`  
+into:
+- `%LOCALAPPDATA%\SMB\native\home\data\7952987A\saves\`
+
+### 5. Useful In-Game Hotkeys
+- **`F10`** — Open the in-game Settings menu *(settings tagged `Next start` such as `ray_tracing`, `mip_bias`, or `console` require clicking **Save & restart now** in F10)*.
+- **`F9`** — Toggle the live FPS / VRAM / frame-time performance overlay.
+
+---
+
 ## Building from Source
 
 Requirements: Windows 10/11 x64, Rust via `rustup` (`rust-toolchain.toml`), Visual Studio 2022 C++ Build Tools, and Windows 10/11 SDK (`dxc.exe`).
