@@ -913,9 +913,15 @@ impl Textures {
                 self.counts.stayed[1].fetch_add(1, Relaxed);
             }
         } else if super::card::tight_vram()
-            && let Some(now) = stale::frame()
+            && {
+                let n = self.frame.load(Relaxed) as u32;
+                n > 0 && n.is_multiple_of(600)
+            }
         {
+            let now = self.frame.load(Relaxed) as u32;
             // Proactively move demoted idle 4K (3840x2160+) intro/menu render targets beside the card before VRAM ever fills.
+            // Uses `self.frame` read-only instead of calling `stale::frame()` so we never double-increment `stale::NOW` or steal
+            // the 600-frame tick from `Textures::frame()` (`put_behind` / `written_over`).
             let dead_4k: Vec<_> = self
                 .all()
                 .into_iter()
