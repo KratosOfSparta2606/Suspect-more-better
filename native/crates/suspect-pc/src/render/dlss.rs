@@ -780,7 +780,12 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
                     let (of_world, projection) = (found.view.of_world(), found.view.projection);
                     map.pointer(c"WorldToViewMatrix", of_world.as_ptr().cast());
                     map.pointer(c"ViewToClipMatrix", projection.as_ptr().cast());
-                    let clean = if hdr && rr::raw() { rr::light(&renderer.device, list, &color, masks[0].as_deref(), render) } else { None };
+                    let clean = if hdr && (rr::raw() || found.raw) {
+                        let mask = if rr::raw() { masks[0].as_deref() } else { None };
+                        rr::light(&renderer.device, list, &color, mask, render)
+                    } else {
+                        None
+                    };
                     map.resource(c"DLSS.Input.Bias.Current.Color.Mask", clean.as_ref().map_or(std::ptr::null_mut(), |c| c[1].as_raw()));
                     make(f, asked.last != Some(true), clean.as_ref().map_or(&color.resource, |c| &c[0]))
                 })();

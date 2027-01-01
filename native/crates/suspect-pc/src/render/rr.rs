@@ -508,7 +508,7 @@ pub(super) struct Found {
     /// Where on the card what the mirrored rays hit is (0: nobody knows).
     hits: u64,
     /// The engine's rays are one for each pixel, and their words say what became of each ([`filters::raw`]).
-    raw: bool,
+    pub(super) raw: bool,
 }
 
 impl Found {
