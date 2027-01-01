@@ -41,7 +41,7 @@
 ## Quick Start (Prebuilt Release — Recommended)
 
 ### 1. Download
-Download **`SMB-Launcher.exe`** and **`suspect-native.exe`** from the [**Releases**](https://github.com/rayansantouh2606-eng/Suspect-more-better/releases/latest) tab.
+Download **`SMB-Launcher.exe`** and **`suspect-native.exe`** from the [**Releases**](https://github.com/KratosOfSparta2606/Suspect-more-better/releases/latest) tab.
 
 > **Prerequisite:** Make sure the [Microsoft Visual C++ 2015–2022 x64 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe) is installed.
 
