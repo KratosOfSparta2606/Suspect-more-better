@@ -1,71 +1,84 @@
-# Darner
+# SMB — Suspect More Better (`v3.3.0-smb.1.9.7`)
 
-Darner makes a Windows program from an Xbox Series title, on your PC, from files you supply: the title's own x86-64 code and shaders become PC ones, and what the console's system did is done by Windows and Darner.
+**SMB (Suspect More Better)** is a community performance, 8 GB VRAM stability, and visual-fidelity fork of **Suspect Native `v3.3.0`** (based on **Darner**), licensed under **GPL-3.0-or-later**.
 
-**This repository contains no game files, code or assets.** Darner is an independent compatibility tool. It is not affiliated with, endorsed by, or sponsored by any game publisher or developer. Game names and other marks, when used, identify compatibility targets or third-party projects; their owners retain all rights. You need your own lawfully obtained copy of any supported game. Darner does not provide or authorize access to game content.
+**This repository contains no game files, code, or assets.** SMB is an independent compatibility and optimization tool. It is not affiliated with, endorsed by, or sponsored by any game publisher or developer. Game names and other marks, when used, identify compatibility targets or third-party projects; their owners retain all rights. You need your own lawfully obtained copy of any supported title. SMB does not provide or authorize access to copyrighted content, nor does it bundle proprietary NVIDIA DLSS/Streamline or AMD FSR SDK DLLs.
 
-> **Branch `base-next`:** Darner on its new base. It is being set up and has no release yet. Releases and support for players stay on `main` until it switches. See [CARRY.md](CARRY.md) for the features still to bring over and [PARITY.md](PARITY.md) for the checks before the switch.
+---
 
-- Help and bug reports: the Darner Fluxer server and the repository's issues (attach `darner zip-logs`).
+## What SMB Changes on Top of Suspect Native `v3.3.0`
 
-## Documentation
+- **8 GB VRAM Reclamation (`textures.rs`, `space.rs`):**
+  - Automatically enables `lets_go()` (releasing overwritten render targets that lie wholly under newer ones) and `late_twins()` (lazy depth UAV twin allocation on first shader write) on 8 GB discrete GPUs (`card::tight_vram()`, 6–10 GiB VRAM), freeing VRAM directly without requiring system RAM headroom.
+  - Fixes a `stale::frame()` double-tick bug in `Textures::moves()` so `put_behind()` and `written_over()` run reliably every 600 frames.
+  - Tighter `16 MiB` empty buffer-heap reserve on 8 GB GPUs (`space.rs`) and `5 GiB` free-RAM threshold for 2× PSO compilation on 16 GB RAM PCs.
+- **DLSS Ray Reconstruction & Visual Parity (`dlss.rs`, `rr/light.rs`, `rr_light.hlsl`, `ray_edge.rs`, `renewed.rs`):**
+  - Runs `rr::light` spark/NaN cleanup + moving-shadow disocclusion reactive mask (`rr_light.hlsl`) with silhouette-safe local tangent-plane depth matching (`DEPTH_PLANE = 0.03`) and forward-driving temporal depth tolerance (`TEMPORAL_DEPTH_NEAR = 0.12`).
+  - Default-on `ray_edge.rs` hold, `LIGHT_ONCE_USUAL = true`, and Blackwell-native DLSS Preset `K`.
+  - Adds `0.25` to `upscaler_sharpening` in `settings.rs` for clean AMD RCAS sharpening.
+- **SMB Hybrid (8 GB) Profile:**
+  - Combines the **Series S** console profile's lean `3,977 MiB` streaming pool & compact BVH footprint (`~297 MiB` vs. `682 MiB` on Series X) with targeted **Series X+** visual overrides (`decoration_texture_shift = 0`, `subsurface_scatter_quality = high`, `directional_screen_space_shadow_quality = 1`, `shadow_alpha_shadow_quality = high`, `texture_distance_high_mat = 0.5`, `vehicle_hd_count = 2`, `vehicle_texture_limit = high`, `pom_quality = high`, `aniso = 16`, `mip_bias = -1`, `water_reflection_ssr = on`, `rt_dynamic_shadows = off`).
 
-| Guide | What it covers |
-|---|---|
-| [Setup and save migration](docs/setup-and-quickstart.md) | Folder layout, `nv-profile`, `series-s` / `series-x`, laptop GPU choice, save transfers |
-| [Troubleshooting](docs/troubleshooting-and-crashes.md) | Exit codes and crash offsets |
-| [Controls and input](docs/controls-and-input.md) | Mouse and keyboard, DualSense, `controls.ini`, `mods\` |
-| [Achievements](docs/achievements.md) | Unlock notices, the pause menu's Achievements and Darner menu entries, saved progress |
-| [FAQ](docs/faq.md) | Common questions |
-| [Switches](docs/environment-variables.md) | Every `darner.exe` command and `SUSPECT_NATIVE_*` switch |
+---
 
-## Folders
+## Verified 8 GB VRAM Benchmarks
 
-- Saves and settings: `%LOCALAPPDATA%\darner\data` (the same place as earlier Darner builds, so saves carry over).
-- Caches: `%LOCALAPPDATA%\darner\cache-next`. This is not `cache`, because earlier Darner builds keep other formats there.
+**Test Rig:** Intel Core i5-14400F (Alder Lake, 16T) · 15.8 GiB DDR4-3200 · NVIDIA GeForce RTX 5060 Ti 8 GB (DXGI budget `6,926–6,970 MiB`, PCIe 3.0 x8) · `1920×1080` Borderless · DLSS Quality (`1280×720` internal, Preset K) + Hardware DXR + DLSS Ray Reconstruction + DLSS FG 2×.
+
+| Metric | `v1.9.5` (Series X) | `v1.9.7` (**SMB Hybrid 8 GB**, 14-min run) | Improvement |
+| :--- | :---: | :---: | :---: |
+| **Streaming Pool** | `6,236 MiB` | **`3,977 MiB`** | `-2,259 MiB` ceiling |
+| **VRAM (Median / Peak)** | `7,257 / 7,405 MiB` | **`5,814 / 6,488 MiB`** | **`-1,443 MiB` median / `-917 MiB` peak** |
+| **Windows VRAM Eviction** | `145–352 MiB` | **`0 MiB`** | **Eliminated** |
+| **`structures` (BVH / RTAS)** | `682 MiB` | **`297 MiB`** | `-385 MiB` |
+| **`textures` (RTs & Depth)** | `1,852 MiB` | **`1,485 MiB`** | `-367 MiB` (`141` targets freed + `63 MiB` lazy twins) |
+| **Free System RAM (16 GB PC)** | `312–418 MiB` | **`1,577 MiB`** | **`+1.2 GiB` free RAM** |
+| **Native FPS (Gameplay)** | `19.3–26.2 fps` | **`38.0` med / `43.1` p90 / `79.3` max** | **~2× native FPS (`76–86+` w/ FG 2×)** |
+| **Present Frame Times** | `53.2 ms` med / `64.1` p95 / `110.8` max | **`25.9 ms` med / `29.8` p95 / `30.4` p99 / `32.4` max** | **Flat, stutter-free pacing** |
+
+---
 
 ## Building from Source
 
-Requirements: Windows 10/11 x64, Rust through rustup (it takes the version `rust-toolchain.toml` names), Visual Studio 2022 C++ Build Tools, and Windows 10/11 SDK (`dxc.exe`).
+Requirements: Windows 10/11 x64, Rust via `rustup` (`rust-toolchain.toml`), Visual Studio 2022 C++ Build Tools, and Windows 10/11 SDK (`dxc.exe`).
 
-`darner.exe` carries the game's Windows program, which has a workspace of its own in `native/`. So that is built first, and `SUSPECT_NATIVE_NATIVE_DIR` says where it is:
-
-```powershell
-cd native
-cargo build --release --locked -p darner-native --target x86_64-pc-windows-msvc
-cd ..
-$env:SUSPECT_NATIVE_NATIVE_DIR = "$PWD\native\target\x86_64-pc-windows-msvc\release"
-cargo build --release --locked -p darner
-# Then run target\release\darner.exe where it is, or copy it beside the release darner.exe you play with
-```
-
-Without `SUSPECT_NATIVE_NATIVE_DIR` the build goes through as well, but that `darner.exe` cannot start the game: it says that it "was made without the game's Windows program". The variable counts for the one PowerShell window. The tests (`cargo test --workspace`, here and in `native/`) are for changes to the code; a build does not need them.
-
-### Running a source build in place
-
-The steps above make `target\release\darner.exe`. Folders `D3D12\`, `dlss\` and `fsr\` of your own count beside `darner.exe`, not in `%LOCALAPPDATA%\darner`; what `darner get-dlss` and `darner get-fsr` fetch goes there (`nvidia-sdk\`, `amd-fidelityfx\`) and is found there. The other runtime files are redistributable SDK files that are not in this repository. Releases are a single `darner.exe` (there is no package with a `bin\` folder): the release exe carries the D3D12 runtime and writes it to `D3D12\` beside itself on its first start, and offers NVIDIA's and AMD's files (`darner get-dlss`, `darner get-fsr`) when they are missing. The easiest way to give a source build all of them is to run a release `darner.exe` once in a folder, then put the source build's `darner.exe` in that folder. To run `target\release\darner.exe` where it was built, give it each piece:
-
-| Runtime piece | Where `darner.exe` looks | For `target\release\darner.exe` |
-|---|---|---|
-| Agility SDK (D3D12 runtime) | `D3D12\D3D12Core.dll` beside `darner.exe` | Copy the `D3D12\` folder a release `darner.exe` wrote beside itself to `target\release\D3D12\`, or take `D3D12Core.dll` and `d3d12SDKLayers.dll` from `build\native\bin\x64\` of the NuGet package [`Microsoft.Direct3D.D3D12` 1.620.2](https://www.nuget.org/packages/Microsoft.Direct3D.D3D12/1.620.2) (the version `apps/darner/src/agility.rs` asks for). Without it, darner runs on Windows' own D3D12 runtime, logs `D3D12 runtime: asking Windows for SDK version ... (no D3D12\D3D12Core.dll beside darner.exe)`, byte-offset buffer views are off, and DLSS 5 is refused (F1 says the D3D12 folder is missing). |
-| DLSS | `SUSPECT_NATIVE_DLSS_PATH`, else `dlss\` beside `darner.exe` | Run `darner get-dlss` (it fetches NVIDIA's files), or copy a `dlss\` folder you already have to `target\release\dlss\`, or set `SUSPECT_NATIVE_DLSS_PATH` to it. For `SUSPECT_NATIVE_RR=1` (Ray Reconstruction), keep `nvngx_dlssd.dll` in the same folder (`darner get-dlss` fetches it); note that `SUSPECT_NATIVE_RR=1` disables the title's reflection denoisers at startup, so any frame that falls back to DLSS Super Resolution has undenoised reflections. |
-| FSR | `SUSPECT_NATIVE_FSR_PATH`, else `fsr\` beside `darner.exe` | Run `darner get-fsr` (it fetches AMD's files), or copy an `fsr\` folder you already have to `target\release\fsr\`, or set `SUSPECT_NATIVE_FSR_PATH` to it. With neither, FSR is unavailable. |
-| SDL3 (pads, optional) | `SUSPECT_NATIVE_SDL_PATH`'s folder, else `SDL3.dll` beside `darner.exe` | Not in the release exe. If you want it (Switch Pro, 8BitDo and generic pads), take `SDL3.dll` from an official SDL 3.4.x or newer Windows x64 release, as in [controls-and-input.md §3](docs/controls-and-input.md#3-other-controllers-via-sdl3-switch-pro-8bitdo-generic-bluetoothusb-pads). Put it in `target\release\`, or set `SUSPECT_NATIVE_SDL_PATH` to its folder. A DualSense read through SDL gets no adaptive triggers or light bar effects. Without it, darner's own backend reads XInput pads and DualSense / DualShock 4 pads over HID. By default it reads the PlayStation pads only while no XInput pad is connected. `SUSPECT_NATIVE_DUALSENSE=1` reads both kinds, and `SUSPECT_NATIVE_DUALSENSE=0` reads no PlayStation pad. |
-
-`darner.exe` links the Visual C++ runtime dynamically (it imports `MSVCP140.dll` and `VCRUNTIME140.dll`). Copied to a PC without the [Visual C++ 2015-2022 x64 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe), it will not start, so install that there first.
-
-With no DLSS or FSR folder, nothing answers the title's upscaler and its own path runs; on NVIDIA with `series-s` that path can leave the 3D scene black (#81). Give darner the `dlss\` folder (or `SUSPECT_NATIVE_UPSCALER=dlss` with `SUSPECT_NATIVE_DLSS_PATH`) before reporting a black picture from a source build.
-
-A launch from the repository root, in PowerShell:
+`suspect-native.exe` embeds the native runtime built from the `native/` workspace. Build `native/` first, then pass `SUSPECT_NATIVE_NATIVE_DIR` to the outer build:
 
 ```powershell
-$env:SUSPECT_NATIVE_DLSS_PATH = 'C:\path\to\dlss'      # folder with nvngx_dlss.dll
-$env:SUSPECT_NATIVE_UPSCALER  = 'dlss'
-& .\target\release\darner.exe run "C:\path\to\game_scarlett_master.exe" --execute --console series-s
+# Optional: tune for your CPU architecture (e.g., alderlake, znver4, native)
+$env:RUSTFLAGS = "-C target-cpu=native"
+$env:SUSPECT_NATIVE_BUILD = "v3.3.0-smb.1.9.7"
+$env:SUSPECT_NATIVE_BUILD_ID = "v3.3.0-smb.1.9.7"
+
+# Stage 1: build native/ (suspect_native.dll + suspect-native-maker.exe)
+cargo build --manifest-path native\Cargo.toml --release
+
+# Stage 2: build suspect-native.exe with embedded native runtime
+$env:SUSPECT_NATIVE_NATIVE_DIR = "$PWD\native\target\release"
+# Optional: bundle Microsoft Agility SDK D3D12Core.dll
+# $env:SUSPECT_NATIVE_D3D12_DIR = "C:\path\to\D3D12"
+cargo build --release -p suspect-native
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for PR rules.
+### Runtime Dependencies (Not Included in This Repo)
+- **D3D12 Agility SDK:** Place `D3D12\D3D12Core.dll` beside `suspect-native.exe` (from Microsoft's official `Microsoft.Direct3D.D3D12` NuGet package).
+- **NVIDIA DLSS / RR / Streamline or AMD FSR:** Fetch with `suspect-native.exe get-dlss` or `suspect-native.exe get-fsr` (or via the launcher).
+- **Visual C++ 2015–2022 x64 Redistributable:** Required on Windows.
 
-## Licence and credits
+---
 
-Darner is licensed under **GPL-3.0-or-later** (see [LICENSE](LICENSE)). Its sources and upstream projects are credited in [NOTICE.md](NOTICE.md), and everyone who has helped in [CREDITS.md](CREDITS.md).
+## Documentation (Inherited from Upstream)
+
+| Guide | What it covers |
+| :--- | :--- |
+| [Setup and save migration](docs/setup-and-quickstart.md) | Folder layout, `nv-profile`, `series-s` / `series-x`, save transfers |
+| [Troubleshooting](docs/troubleshooting-and-crashes.md) | Exit codes and crash offsets |
+| [Controls and input](docs/controls-and-input.md) | Mouse and keyboard, DualSense, `controls.ini`, `mods\` |
+| [Switches](docs/environment-variables.md) | Every CLI command and `SUSPECT_NATIVE_*` switch |
+
+---
+
+## License & Credits
+
+SMB is licensed under **GPL-3.0-or-later** (see [LICENSE](LICENSE)).  
+All upstream work by **Suspect Native** and **Darner** (`git.gtahub.st/TrustNo1/Darner`) is credited in [NOTICE.md](NOTICE.md), [CREDITS.md](CREDITS.md), and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
