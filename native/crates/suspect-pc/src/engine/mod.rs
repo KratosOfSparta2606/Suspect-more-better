@@ -66,7 +66,7 @@ mod weathers;
 pub mod wide_interface;
 
 pub(crate) use reflection_tiles::fit as fit_reflections;
-pub use small::{coarser, leave_out_levels};
+pub use small::leave_out_levels;
 
 /// Where the engine has its functions and data.
 pub fn places() -> Result<&'static Hooks, String> {
