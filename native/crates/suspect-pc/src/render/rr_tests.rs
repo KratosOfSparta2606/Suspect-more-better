@@ -597,6 +597,53 @@ fn a_shadow_that_leaves_still_ground_is_not_kept() {
 }
 
 #[test]
+fn a_shadow_on_grazing_sloped_road_with_camera_approach_is_not_kept() {
+    let _one = held(&MEASURES);
+    let Some(gpu) = Gpu::get() else { return };
+    let all = Textures::new(&gpu.device).unwrap();
+    let picture = made(&all, 0x100, SIZE, 10, 5);
+    let depth = made(&all, 0x300, SIZE, 20, 2);
+    let vectors = made(&all, 0x400, SIZE, 34, 5);
+
+    const SUN: u16 = 0x3800;   // 0.5
+    const SHADE: u16 = 0x3400; // 0.25 (softer penumbra shadow)
+
+    fill(&gpu, &vectors, DXGI_FORMAT_R16G16_FLOAT, 4, |_, _| 0);
+
+    let step = |reset: bool| {
+        let mut out = None;
+        gpu.run(|l| {
+            let m = ShadowMotion { depth: &depth, vectors: &vectors, scale: [1.0, 1.0], inverted: true, reset, exposure: 1.0 };
+            out = super::light_with_motion(&gpu.device, l, &picture, None, Some(m), SIZE);
+        });
+        let [_, trust] = out.unwrap();
+        let buffer = committed(&gpu.device, D3D12_HEAP_TYPE_DEFAULT, (PITCH * SIZE[1]).into(), D3D12_RESOURCE_FLAG_NONE);
+        gpu.copy_rows(&trust, &buffer, light::FORMATS[1], SIZE, PITCH, false);
+        let rows = gpu.read_buffer(&buffer, 0, (PITCH * SIZE[1]).into());
+        move |x: u32, y: u32| rows[(y * PITCH + x) as usize]
+    };
+
+    // Frame 1: grazing-angle road (8% vertical depth step per pixel) with a penumbra shadow on [8..14, 4..11]
+    // plus a 2-pixel 1-spp noise speckle at (22, 7) and (23, 7).
+    fill(&gpu, &depth, DXGI_FORMAT_R32_TYPELESS, 4, |_, y| (0.004f32 * (1.0 + 0.08 * y as f32)).to_bits());
+    fill_wide(&gpu, &picture.resource, DXGI_FORMAT_R16G16B16A16_FLOAT, |x, y| {
+        let v = if (8..14).contains(&x) && (4..11).contains(&y) || (y == 7 && (x == 22 || x == 23)) { SHADE } else { SUN };
+        halves([v, v, v, 0])
+    });
+    let first = step(true);
+    assert_eq!(first(10, 7), 0);
+
+    // Frame 2: camera approached forward (+7% reversed-Z depth); shadow moved off the road.
+    fill(&gpu, &depth, DXGI_FORMAT_R32_TYPELESS, 4, |_, y| (0.004f32 * 1.07 * (1.0 + 0.08 * y as f32)).to_bits());
+    fill_wide(&gpu, &picture.resource, DXGI_FORMAT_R16G16B16A16_FLOAT, |_, _| halves([SUN, SUN, SUN, 0]));
+    let uncovered = step(false);
+    assert!(uncovered(10, 7) >= 140, "grazing sloped road shadow must trigger reactive mask, got {}", uncovered(10, 7));
+    assert_eq!(uncovered(22, 7), 0, "2-pixel noise speckle must not trigger reactive mask");
+    assert_eq!(uncovered(2, 7), 0, "steady sunlit sloped road must stay at zero");
+    assert!(gpu.complaints().is_empty(), "{:?}", gpu.complaints());
+}
+
+#[test]
 fn the_menu_says_what_becomes_of_raw_reflections() {
     assert_eq!(raw_said(false, true, true), "Raw reflections are off");
     assert_eq!(raw_said(true, true, true), "Raw reflections: on");

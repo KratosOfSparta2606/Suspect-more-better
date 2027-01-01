@@ -1386,21 +1386,36 @@ impl Textures {
     }
 }
 
-/// Whether the memory of textures others were written over goes: only with `SUSPECT_NATIVE_PC_RENDER_KEEPS_ALL=0`, until a picture has shown one that comes back.
+/// Whether the memory of textures others were written over goes: by default on 8 GB cards (`card::tight_vram()`), or with
+/// `SUSPECT_NATIVE_PC_RENDER_KEEPS_ALL=0` (`=1` keeps all).
 fn lets_go() -> bool {
-    static KEEPS: OnceLock<bool> = OnceLock::new();
-    !*KEEPS.get_or_init(|| !std::env::var("SUSPECT_NATIVE_PC_RENDER_KEEPS_ALL").is_ok_and(|v| v.trim() == "0"))
+    static OVERRIDE: OnceLock<Option<bool>> = OnceLock::new();
+    match *OVERRIDE.get_or_init(|| match std::env::var("SUSPECT_NATIVE_PC_RENDER_KEEPS_ALL").ok().as_deref().map(str::trim) {
+        Some("0") => Some(true),
+        Some("1") => Some(false),
+        _ => None,
+    }) {
+        Some(lets_go) => lets_go,
+        None => super::card::tight_vram(),
+    }
 }
 
-/// With `SUSPECT_NATIVE_PC_RENDER_LATE_TWINS=1` a depth texture begins without its twins and gets them at the first write ([`Textures::add_twins`]). On trial:
-/// nobody has looked yet for dark blocks or broken shadows with it, neither on NVIDIA's cards nor on AMD's.
+/// On 8 GB cards (`card::tight_vram()`) or with `SUSPECT_NATIVE_PC_RENDER_LATE_TWINS=1` (`=0` disables), a depth texture begins without its
+/// twins and gets them at the first write ([`Textures::add_twins`]).
 fn late_twins() -> bool {
-    static ASKED: OnceLock<bool> = OnceLock::new();
+    static OVERRIDE: OnceLock<Option<bool>> = OnceLock::new();
     #[cfg(test)]
     if TEST_LATE.get() {
         return true;
     }
-    *ASKED.get_or_init(|| std::env::var("SUSPECT_NATIVE_PC_RENDER_LATE_TWINS").is_ok_and(|v| v.trim() == "1"))
+    match *OVERRIDE.get_or_init(|| match std::env::var("SUSPECT_NATIVE_PC_RENDER_LATE_TWINS").ok().as_deref().map(str::trim) {
+        Some("1") => Some(true),
+        Some("0") => Some(false),
+        _ => None,
+    }) {
+        Some(late) => late,
+        None => super::card::tight_vram(),
+    }
 }
 
 #[cfg(test)]

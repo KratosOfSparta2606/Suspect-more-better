@@ -38,7 +38,8 @@ RWTexture2D<uint>        hist_after  : register(u3);
 // The light from which a point can be a spark, and how much more makes it a whole one.
 static const float SPARK = 4.0;
 static const float WHOLE = 12.0;
-static const float DEPTH_NEAR = 0.02;
+static const float DEPTH_PLANE = 0.03;
+static const float TEMPORAL_DEPTH_NEAR = 0.12;
 
 bool is_finite_f(float v) {
     return (asuint(v) & 0x7f800000u) != 0x7f800000u;
@@ -108,6 +109,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 
         float cur_sum = 0.0;
         float cur_cnt = 0.0;
+        float cur_z[9];
         float cur_lumas[9];
         bool  cur_plane[9];
 
@@ -117,13 +119,27 @@ void main(uint3 id : SV_DispatchThreadID) {
                 [unroll] for (int dx = -1; dx <= 1; ++dx) {
                     int2 np = clamp(p + int2(dx, dy), int2(0, 0), last);
                     float nd = depth_in.Load(int3(np, 0)).x;
-                    float nz = f16tof32(encode_depth15(nd));
-                    bool same_plane = nz > 1e-6 && abs(nz - z) <= DEPTH_NEAR * max(z, nz);
-                    float nl = bright(light(np)) * inv_exposure;
-                    cur_lumas[idx] = nl;
+                    cur_z[idx] = f16tof32(encode_depth15(nd));
+                    cur_lumas[idx] = bright(light(np)) * inv_exposure;
+                    ++idx;
+                }
+            }
+            float dx_r = cur_z[5] - z;
+            float dx_l = z - cur_z[3];
+            float gx = clamp(abs(dx_r) < abs(dx_l) ? dx_r : dx_l, -0.15 * z, 0.15 * z);
+            float dy_d = cur_z[7] - z;
+            float dy_u = z - cur_z[1];
+            float gy = clamp(abs(dy_d) < abs(dy_u) ? dy_d : dy_u, -0.25 * z, 0.25 * z);
+
+            idx = 0;
+            [unroll] for (int dy = -1; dy <= 1; ++dy) {
+                [unroll] for (int dx = -1; dx <= 1; ++dx) {
+                    float nz = cur_z[idx];
+                    float ez = z + float(dx) * gx + float(dy) * gy;
+                    bool same_plane = nz > 1e-6 && abs(nz - ez) <= DEPTH_PLANE * max(z, nz);
                     cur_plane[idx] = same_plane;
                     if (same_plane) {
-                        cur_sum += nl;
+                        cur_sum += cur_lumas[idx];
                         cur_cnt += 1.0;
                     }
                     ++idx;
@@ -131,6 +147,7 @@ void main(uint3 id : SV_DispatchThreadID) {
             }
         } else {
             [unroll] for (int i = 0; i < 9; ++i) {
+                cur_z[i] = 0.0;
                 cur_lumas[i] = 0.0;
                 cur_plane[i] = false;
             }
@@ -138,7 +155,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 
         float cur_box = cur_cnt > 0.0 ? (cur_sum / cur_cnt) : (bright(c) * inv_exposure);
 
-        if ((marks & VALID_HIST) != 0u && z > 1e-6 && cur_cnt >= 6.0) {
+        if ((marks & VALID_HIST) != 0u && z > 1e-6 && cur_cnt >= 5.0) {
             float2 raw_mv = vectors_in.Load(int3(p, 0)).xy;
             if (is_finite_f(raw_mv.x) && is_finite_f(raw_mv.y)) {
                 float2 mv = raw_mv * mv_scale;
@@ -147,44 +164,62 @@ void main(uint3 id : SV_DispatchThreadID) {
                     int2 q = int2(at);
                     uint prev_center = hist_before[q];
                     float prev_z = decode_depth15(prev_center);
-                    if (prev_z > 1e-6 && abs(z - prev_z) <= DEPTH_NEAR * max(z, prev_z)) {
+                    if (prev_z > 1e-6 && abs(z - prev_z) <= TEMPORAL_DEPTH_NEAR * max(z, prev_z)) {
+                        uint  prev_w[9];
+                        float prev_nz[9];
+                        int idx = 0;
+                        [unroll] for (int dy = -1; dy <= 1; ++dy) {
+                            [unroll] for (int dx = -1; dx <= 1; ++dx) {
+                                int2 nq = clamp(q + int2(dx, dy), int2(0, 0), last);
+                                uint nw = hist_before[nq];
+                                prev_w[idx] = nw;
+                                prev_nz[idx] = decode_depth15(nw);
+                                ++idx;
+                            }
+                        }
+                        float pdx_r = prev_nz[5] - prev_z;
+                        float pdx_l = prev_z - prev_nz[3];
+                        float pgx = clamp(abs(pdx_r) < abs(pdx_l) ? pdx_r : pdx_l, -0.15 * prev_z, 0.15 * prev_z);
+                        float pdy_d = prev_nz[7] - prev_z;
+                        float pdy_u = prev_z - prev_nz[1];
+                        float pgy = clamp(abs(pdy_d) < abs(pdy_u) ? pdy_d : pdy_u, -0.25 * prev_z, 0.25 * prev_z);
+
                         float prev_sum = 0.0;
                         float prev_cnt = 0.0;
                         uint up_agree = 0u;
                         uint down_agree = 0u;
                         uint valid_pairs = 0u;
-                        int idx = 0;
+                        idx = 0;
                         [unroll] for (int dy = -1; dy <= 1; ++dy) {
                             [unroll] for (int dx = -1; dx <= 1; ++dx) {
                                 int2 np = clamp(p + int2(dx, dy), int2(0, 0), last);
-                                int2 nq = clamp(q + int2(dx, dy), int2(0, 0), last);
                                 float2 nmv_raw = vectors_in.Load(int3(np, 0)).xy;
                                 float2 nmv = (is_finite_f(nmv_raw.x) && is_finite_f(nmv_raw.y)) ? (nmv_raw * mv_scale) : mv;
-                                uint nw = hist_before[nq];
-                                float npz = decode_depth15(nw);
-                                bool prev_same = npz > 1e-6 && abs(npz - prev_z) <= DEPTH_NEAR * max(prev_z, npz);
+                                float npz = prev_nz[idx];
+                                float prev_ez = prev_z + float(dx) * pgx + float(dy) * pgy;
+                                bool prev_same = npz > 1e-6 && abs(npz - prev_ez) <= DEPTH_PLANE * max(prev_z, npz);
                                 bool uniform_mv = dot(nmv - mv, nmv - mv) <= 1.5;
                                 if (cur_plane[idx] && prev_same && uniform_mv) {
-                                    float pl = decode_luma16(nw);
+                                    float pl = decode_luma16(prev_w[idx]);
                                     float cl = cur_lumas[idx];
                                     prev_sum += pl;
                                     prev_cnt += 1.0;
                                     ++valid_pairs;
-                                    if (cl > 1.42 * pl + 0.006) {
+                                    if (cl > 1.26 * pl + 0.004) {
                                         ++up_agree;
-                                    } else if (pl > 1.42 * cl + 0.006) {
+                                    } else if (pl > 1.26 * cl + 0.004) {
                                         ++down_agree;
                                     }
                                 }
                                 ++idx;
                             }
                         }
-                        if (valid_pairs >= 6u && (up_agree >= 6u || down_agree >= 6u)) {
+                        if (valid_pairs >= 5u && (up_agree >= 5u || down_agree >= 5u)) {
                             float prev_box = prev_sum / max(prev_cnt, 1.0);
                             float hi = max(cur_box, prev_box);
-                            float lo = max(min(cur_box, prev_box), 0.004);
+                            float lo = max(min(cur_box, prev_box), 0.003);
                             float ratio = hi / lo;
-                            shadow_mask = saturate((ratio - 1.35) * 0.85) * 0.90;
+                            shadow_mask = saturate((ratio - 1.24) * 1.10) * 0.92;
                         }
                     }
                 }
